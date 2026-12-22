@@ -1,0 +1,105 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "AudioEngine/VocalPresetConfig.h"
+
+VoxeraAudioProcessor::VoxeraAudioProcessor()
+    : AudioProcessor(BusesProperties()
+        .withInput("Input", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts_(*this, nullptr, "PARAMETERS", createParameterLayout()) {}
+
+juce::AudioProcessorValueTreeState::ParameterLayout VoxeraAudioProcessor::createParameterLayout() {
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "pitch_shift", 1 }, "Pitch Shift",
+        juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "formant_shift", 1 }, "Formant Shift",
+        juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "correction", 1 }, "Correction",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f),
+        voxera::config::kDefaultCorrectionAmt * 100.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "drift_smooth", 1 }, "Drift Smooth",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f),
+        voxera::config::kDefaultDriftSmooth * 100.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "transition_ms", 1 }, "Transition Ms",
+        juce::NormalisableRange<float>(0.0f, 200.0f, 1.0f),
+        voxera::config::kDefaultTransitionMs));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "vibrato_keep", 1 }, "Vibrato Keep",
+        juce::NormalisableRange<float>(0.0f, 150.0f, 1.0f),
+        voxera::config::kDefaultVibratoKeep * 100.0f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "formant_lock", 1 }, "Formant Lock",
+        voxera::config::kDefaultFormantLock));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "bypass", 1 }, "Bypass", false));
+
+    return { params.begin(), params.end() };
+}
+
+void VoxeraAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    shifter_.prepare(sampleRate, samplesPerBlock);
+}
+
+void VoxeraAudioProcessor::releaseResources() {
+    shifter_.reset();
+}
+
+void VoxeraAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    juce::ScopedNoDenormals noDenormals;
+
+    if (isBoundToARA()) {
+        // Rendered via ARAPlaybackRenderer directly from Cubase AudioModification
+        return;
+    }
+
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples > 0 && buffer.getNumChannels() > 0) {
+        const float pitchShiftSt = apvts_.getRawParameterValue("pitch_shift")->load();
+        const float formantShiftSt = apvts_.getRawParameterValue("formant_shift")->load();
+        const bool formantLock = apvts_.getRawParameterValue("formant_lock")->load() > 0.5f;
+        const bool bypass = apvts_.getRawParameterValue("bypass")->load() > 0.5f;
+
+        scratch_.setSize(1, numSamples, false, false, true);
+        shifter_.renderRegion(buffer.getReadPointer(0),
+                              scratch_.getWritePointer(0),
+                              numSamples,
+                              0.0,
+                              activeNotes_,
+                              formantLock,
+                              bypass,
+                              pitchShiftSt,
+                              formantShiftSt);
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
+            buffer.copyFrom(ch, 0, scratch_, 0, 0, numSamples);
+        }
+    }
+}
+
+juce::AudioProcessorEditor* VoxeraAudioProcessor::createEditor() {
+    return new VoxeraAudioProcessorEditor(*this);
+}
+
+void VoxeraAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
+    auto state = apvts_.copyState();
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    if (xml != nullptr) {
+        copyXmlToBinary(*xml, destData);
+    }
+}
+
+void VoxeraAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if (xmlState != nullptr && xmlState->hasTagName(apvts_.state.getType())) {
+        apvts_.replaceState(juce::ValueTree::fromXml(*xmlState));
+    }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
+    return new VoxeraAudioProcessor();
+}
