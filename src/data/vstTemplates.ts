@@ -547,6 +547,7 @@ private:
 `;
 
   const araControllerCpp = `#include "ARADocumentController.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 
 void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSource* audioSource) {
     if (audioSource == nullptr) return;
@@ -559,6 +560,7 @@ void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSo
     if (numSamples <= 2048) return;
 
     juce::ARAAudioSourceReader reader(audioSource);
+    if (!reader.isValid()) return;
     juce::AudioBuffer<float> mono(1, numSamples);
     reader.read(&mono, 0, numSamples, 0, true, false);
 

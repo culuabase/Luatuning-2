@@ -21,7 +21,7 @@
 
 ### Web Studio (React 19 + Vite 8 + Tailwind v4 + Express + TypeScript)
 - `server.ts` — Full-stack Express server mounting Vite dev middleware and exposing **`POST /api/ai-tune`** using `@google/genai` (`ai.interactions.create`, model `gemini-helium`, structured JSON `response_format`, server-only `GEMINI_API_KEY`).
-- `VERSION` & `src/config/version.json` & `src/config/version.ts` — Single source of truth for semantic version (`v1.3.0`) + persisted export build counter (`localStorage`) so every exported **WAV**, **MIDI**, and **VST3 ZIP** auto-increments (`LuaTuning-v1.3.0-b001-...`).
+- `VERSION` & `src/config/version.json` & `src/config/version.ts` — Single source of truth for semantic version (`v1.3.1`) + persisted export build counter (`localStorage`) so every exported **WAV**, **MIDI**, and **VST3 ZIP** auto-increments (`LuaTuning-v1.3.1-b001-...`).
 - `src/types/vocal.ts` — Core types (`VocalNote`, `PitchPoint`, `ScaleConfig`, `MainVoiceSettings`, `CycleRange`, `TimeDisplayMode`, `GridDivision`, `DoubleClickSnapMode`, `HarmonyInterval`, `HarmonyVoice`, `HarmonySettings`, `EditorTool`, `AITuningResult`).
 - `src/audio/midiParser.ts` — Standard MIDI file parser & exporter (`parseMidiFile()`, `findReferenceMidiForNote()`, `encodeNotesToMidiBlob()`) for MIDI reference melody snapping and vocal-to-MIDI export.
 - `src/audio/musicTheory.ts` — Scales, ranked Krumhansl + in-scale coverage detector (`detectTopScales()`), `midiToVoviousColor()` pitch-spectrum mapper, configurable `refA4`, `computeMacroTargetNotes()`, diatonic harmony generator (`computeHarmonyMidi()`), and default harmony presets (`createDefaultHarmonyVoices()`).
@@ -66,6 +66,7 @@
 ---
 
 ## 4. Changelog Summary (Recent)
+- **`v1.3.1`** — Fixed Windows VST3 build error `C2039: 'ARAAudioSourceReader': is not a member of 'juce'` by adding `#include <juce_audio_formats/juce_audio_formats.h>` and `reader.isValid()` guard in `vst3-ara2/Source/ARADocumentController.cpp` (and synced to `src/data/vstTemplates.ts`).
 - **`v1.3.0`** — Added **Harmony & Voice Doubling** stereo engine (diatonic 3rd/5th/Octave/Doubler with Haas spread, detune, pan, formant offset, live piano-roll guide ribbons, and WAV mix export); implemented **interactive JUCE 8 APVTS controls & XML state persistence** inside `vst3-ara2/` (synced with `vstTemplates.ts`); aligned `CubaseAraView.tsx` platform text with Windows (x64) workflow.
 - **`v1.2.2`** — Added MIDI reference melody snapping (`midiParser.ts`, `AutoPitchDialog.tsx`), A/B comparison snapshots, vocal-to-MIDI export, and beat mixing in WAV export.
 - **`v1.2.0`** — Added vocal note merging (Glue), touching-note crossfades, and refined Vovious UI controls.
