@@ -1791,9 +1791,9 @@ void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSo
     entry.uiData.sampleRate = sr;
     entry.drySamples = dryVec;
 
-    const char* rawId = audioSource->getPersistentID();
-    entry.persistentId = (rawId != nullptr && rawId[0] != '\\0')
-                             ? juce::String::fromUTF8(rawId)
+    const std::string& rawId = audioSource->getPersistentID();
+    entry.persistentId = !rawId.empty()
+                             ? juce::String::fromUTF8(rawId.c_str())
                              : ("samples_" + juce::String(totalSamples));
 
     {
