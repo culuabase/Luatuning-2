@@ -262,6 +262,7 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     styleComboBox(keyBox_);
     styleComboBox(scaleBox_);
 
+    styleToolButton(detectKeyBtn_, false);
     styleToolButton(autoBtn_, false);
     styleToolButton(resetBtn_, false);
     styleToolButton(undoBtn_, false);
@@ -273,6 +274,12 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     styleToolButton(labelsBtn_, true);
     styleToolButton(fitBtn_, false);
 
+    styleToolButton(tuneTabBtn_, true);
+    styleToolButton(harmonyTabBtn_, true);
+    tuneTabBtn_.setToggleState(true, juce::dontSendNotification);
+    harmonyTabBtn_.setToggleState(false, juce::dontSendNotification);
+
+    detectKeyBtn_.setTooltip("Auto-detect song Key & Scale from analyzed vocal notes");
     autoBtn_.setTooltip("Snap all notes to Key/Scale using Correction %");
     resetBtn_.setTooltip("Reset all notes to original untuned pitch");
     undoBtn_.setTooltip("Undo note edit (Ctrl+Z)");
@@ -280,6 +287,39 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     splitBtn_.setTooltip("Split selected note at playhead or midpoint (S)");
     glueBtn_.setTooltip("Glue selected note with closest neighbor (G)");
     fitBtn_.setTooltip("Fit entire vocal clip into view");
+
+    detectKeyBtn_.onClick = [this] {
+        auto* ctrl = getSpecialisedController();
+        auto* src = getActiveAudioSource();
+        if (ctrl == nullptr || src == nullptr) return;
+        int detRoot = 0;
+        int detMode = 1;
+        if (ctrl->detectKeyAndScale(src, detRoot, detMode)) {
+            auto& apvts = processor_.getAPVTS();
+            if (auto* p = apvts.getParameter("key_root"))
+                p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(detRoot)));
+            if (auto* p = apvts.getParameter("scale_mode"))
+                p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(detMode)));
+            lastKeyRoot_ = detRoot;
+            lastScaleMode_ = detMode;
+            if (readHarmonySettings().anyActive()) scheduleReRender();
+            repaint();
+        }
+    };
+    tuneTabBtn_.onClick = [this] {
+        inspectorTab_ = 0;
+        tuneTabBtn_.setToggleState(true, juce::dontSendNotification);
+        harmonyTabBtn_.setToggleState(false, juce::dontSendNotification);
+        updateInspectorTabVisibility();
+        repaint();
+    };
+    harmonyTabBtn_.onClick = [this] {
+        inspectorTab_ = 1;
+        tuneTabBtn_.setToggleState(false, juce::dontSendNotification);
+        harmonyTabBtn_.setToggleState(true, juce::dontSendNotification);
+        updateInspectorTabVisibility();
+        repaint();
+    };
 
     blobsBtn_.setToggleState(showBlobs_, juce::dontSendNotification);
     curveBtn_.setToggleState(showCurve_, juce::dontSendNotification);
@@ -336,7 +376,13 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     styleSlider(transitionMsSlider_, " ms");
     styleSlider(vibratoKeepSlider_, " %");
 
-    for (auto* toggle : { &formantLockToggle_, &bypassToggle_ }) {
+    styleSlider(hMixSlider_, " %");
+    styleSlider(hSpreadSlider_, " %");
+    styleSlider(hFormantSlider_, " st");
+
+    for (auto* toggle : { &formantLockToggle_, &bypassToggle_,
+                          &hThirdToggle_, &hFifthToggle_, &hOctaveToggle_, &doublerToggle_ }) {
+        toggle->setWantsKeyboardFocus(false);
         addAndMakeVisible(*toggle);
     }
 
@@ -352,6 +398,14 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     formantLockAttach_  = std::make_unique<ButtonAttachment>(apvts, "formant_lock", formantLockToggle_);
     bypassAttach_       = std::make_unique<ButtonAttachment>(apvts, "bypass", bypassToggle_);
 
+    hThirdAttach_       = std::make_unique<ButtonAttachment>(apvts, "harmony_third", hThirdToggle_);
+    hFifthAttach_       = std::make_unique<ButtonAttachment>(apvts, "harmony_fifth", hFifthToggle_);
+    hOctaveAttach_      = std::make_unique<ButtonAttachment>(apvts, "harmony_octave", hOctaveToggle_);
+    doublerAttach_      = std::make_unique<ButtonAttachment>(apvts, "doubler_on", doublerToggle_);
+    hMixAttach_         = std::make_unique<SliderAttachment>(apvts, "harmony_mix", hMixSlider_);
+    hSpreadAttach_      = std::make_unique<SliderAttachment>(apvts, "harmony_spread", hSpreadSlider_);
+    hFormantAttach_     = std::make_unique<SliderAttachment>(apvts, "harmony_formant", hFormantSlider_);
+
     lastPitchShiftSt_   = apvts.getRawParameterValue("pitch_shift")->load();
     lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
     lastFormantLock_    = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
@@ -360,7 +414,16 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     lastVibratoKeep_    = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     lastKeyRoot_        = getKeyRoot();
     lastScaleMode_      = getScaleMode();
+    const auto hs       = readHarmonySettings();
+    lastHThird_         = hs.third;
+    lastHFifth_         = hs.fifth;
+    lastHOctave_        = hs.octave;
+    lastDoubler_        = hs.doubler;
+    lastHMix_           = hs.mix01;
+    lastHSpread_        = hs.spread01;
+    lastHFormant_       = hs.formantSt;
 
+    updateInspectorTabVisibility();
     updateHistoryButtonStates();
 
     setSize(1120, 480);
@@ -408,6 +471,45 @@ int VoxeraAudioProcessorEditor::getScaleMode() const noexcept {
         return std::clamp(static_cast<int>(std::round(p->load())), 0, 2);
     }
     return 0;
+}
+
+HarmonySettings VoxeraAudioProcessorEditor::readHarmonySettings() const noexcept {
+    HarmonySettings h;
+    auto& apvts = processor_.getAPVTS();
+    h.third     = apvts.getRawParameterValue("harmony_third")->load() > 0.5f;
+    h.fifth     = apvts.getRawParameterValue("harmony_fifth")->load() > 0.5f;
+    h.octave    = apvts.getRawParameterValue("harmony_octave")->load() > 0.5f;
+    h.doubler   = apvts.getRawParameterValue("doubler_on")->load() > 0.5f;
+    h.mix01     = apvts.getRawParameterValue("harmony_mix")->load() / 100.0f;
+    h.spread01  = apvts.getRawParameterValue("harmony_spread")->load() / 100.0f;
+    h.formantSt = apvts.getRawParameterValue("harmony_formant")->load();
+    h.keyRoot   = getKeyRoot();
+    h.scaleMode = getScaleMode();
+    return h;
+}
+
+void VoxeraAudioProcessorEditor::updateInspectorTabVisibility() {
+    const bool tuneVis = (inspectorTab_ == 0);
+    const bool harmVis = (inspectorTab_ == 1);
+    for (auto* c : { static_cast<juce::Component*>(&pitchShiftSlider_),
+                     static_cast<juce::Component*>(&formantShiftSlider_),
+                     static_cast<juce::Component*>(&correctionSlider_),
+                     static_cast<juce::Component*>(&driftSmoothSlider_),
+                     static_cast<juce::Component*>(&transitionMsSlider_),
+                     static_cast<juce::Component*>(&vibratoKeepSlider_),
+                     static_cast<juce::Component*>(&formantLockToggle_),
+                     static_cast<juce::Component*>(&bypassToggle_) }) {
+        c->setVisible(tuneVis);
+    }
+    for (auto* c : { static_cast<juce::Component*>(&hThirdToggle_),
+                     static_cast<juce::Component*>(&hFifthToggle_),
+                     static_cast<juce::Component*>(&hOctaveToggle_),
+                     static_cast<juce::Component*>(&doublerToggle_),
+                     static_cast<juce::Component*>(&hMixSlider_),
+                     static_cast<juce::Component*>(&hSpreadSlider_),
+                     static_cast<juce::Component*>(&hFormantSlider_) }) {
+        c->setVisible(harmVis);
+    }
 }
 
 void VoxeraAudioProcessorEditor::pushUndoSnapshot() {
@@ -703,13 +805,21 @@ void VoxeraAudioProcessorEditor::triggerReRenderNow() {
     const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
     const float transMs = apvts.getRawParameterValue("transition_ms")->load();
     const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
+    const auto hs       = readHarmonySettings();
     lastPitchShiftSt_   = pShift;
     lastFormantShiftSt_ = fShift;
     lastFormantLock_    = fLock;
     lastDriftSmooth_    = drift01;
     lastTransitionMs_   = transMs;
     lastVibratoKeep_    = vibKeep;
-    ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep);
+    lastHThird_         = hs.third;
+    lastHFifth_         = hs.fifth;
+    lastHOctave_        = hs.octave;
+    lastDoubler_        = hs.doubler;
+    lastHMix_           = hs.mix01;
+    lastHSpread_        = hs.spread01;
+    lastHFormant_       = hs.formantSt;
+    ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep, hs);
 }
 
 void VoxeraAudioProcessorEditor::timerCallback() {
@@ -717,7 +827,7 @@ void VoxeraAudioProcessorEditor::timerCallback() {
 
     if (++araPollTick_ >= 6) {
         araPollTick_ = 0;
-        if (draggingNoteId_ < 0 && !draggingMinimap_) {
+        if (draggingNoteId_ < 0 && !draggingMinimap_ && !draggingRuler_) {
             refreshFromARA();
         }
         if (auto* ctrl = getSpecialisedController()) {
@@ -734,20 +844,30 @@ void VoxeraAudioProcessorEditor::timerCallback() {
     const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     const int keyRoot   = getKeyRoot();
     const int scaleMode = getScaleMode();
+    const auto hs       = readHarmonySettings();
 
     if (keyRoot != lastKeyRoot_ || scaleMode != lastScaleMode_) {
         lastKeyRoot_ = keyRoot;
         lastScaleMode_ = scaleMode;
         needsRepaint = true;
+        if (hs.anyActive()) scheduleReRender();
     }
 
-    if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
+    const bool harmonyChanged = (hs.third != lastHThird_ || hs.fifth != lastHFifth_ ||
+                                 hs.octave != lastHOctave_ || hs.doubler != lastDoubler_ ||
+                                 std::abs(hs.mix01 - lastHMix_) > 0.008f ||
+                                 std::abs(hs.spread01 - lastHSpread_) > 0.008f ||
+                                 std::abs(hs.formantSt - lastHFormant_) > 0.04f);
+
+    if (harmonyChanged ||
+        std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
         std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
         fLock != lastFormantLock_ ||
         std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
         std::abs(transMs - lastTransitionMs_) > 0.8f ||
         std::abs(vibKeep - lastVibratoKeep_) > 0.008f) {
-        const bool curveChanged = (std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
+        const bool curveChanged = (harmonyChanged ||
+                                   std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
                                    std::abs(vibKeep - lastVibratoKeep_) > 0.008f);
         lastPitchShiftSt_   = pShift;
         lastFormantShiftSt_ = fShift;
@@ -755,6 +875,13 @@ void VoxeraAudioProcessorEditor::timerCallback() {
         lastDriftSmooth_    = drift01;
         lastTransitionMs_   = transMs;
         lastVibratoKeep_    = vibKeep;
+        lastHThird_         = hs.third;
+        lastHFifth_         = hs.fifth;
+        lastHOctave_        = hs.octave;
+        lastDoubler_        = hs.doubler;
+        lastHMix_           = hs.mix01;
+        lastHSpread_        = hs.spread01;
+        lastHFormant_       = hs.formantSt;
         if (curveChanged) needsRepaint = true;
         scheduleReRender();
     }
@@ -891,6 +1018,15 @@ void VoxeraAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    // Ruler click seeks local playhead preview (super handy for Split at playhead!)
+    if (pos.y >= m.topBarH && pos.y < m.gridY && pos.x >= m.gridX && pos.x < m.gridX + m.gridW &&
+        cachedData_.durationSec > 0.05) {
+        draggingRuler_ = true;
+        playheadSec_ = std::clamp(xToTime(static_cast<float>(pos.x), m), 0.0, cachedData_.durationSec);
+        repaint();
+        return;
+    }
+
     const int hit = hitTestNoteId(pos);
     selectedNoteId_ = hit;
     updateHistoryButtonStates();
@@ -918,6 +1054,12 @@ void VoxeraAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
 void VoxeraAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
     const auto m = computeMetrics();
     const auto pos = e.getPosition();
+
+    if (draggingRuler_ && cachedData_.durationSec > 0.05) {
+        playheadSec_ = std::clamp(xToTime(static_cast<float>(pos.x), m), 0.0, cachedData_.durationSec);
+        repaint();
+        return;
+    }
 
     if (draggingMinimap_ && cachedData_.durationSec > 0.1) {
         const double frac = std::clamp(static_cast<double>(pos.x) / std::max(1, m.gridX + m.gridW), 0.0, 1.0);
@@ -964,6 +1106,7 @@ void VoxeraAudioProcessorEditor::mouseUp(const juce::MouseEvent&) {
     draggingNoteId_ = -1;
     dragPushedUndo_ = false;
     draggingMinimap_ = false;
+    draggingRuler_ = false;
 }
 
 void VoxeraAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
@@ -1187,13 +1330,14 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         g.setColour(juce::Colour(0x55000000));
         g.drawHorizontalLine(static_cast<int>(yTop), 0.0f, static_cast<float>(m.keyRailW - 1));
 
-        if (rowH >= 10.0f || pc == 0 || isRoot || isSelKey || isPlayKey) {
+        if (rowH >= 10.0f || pc == 0 || (isRoot && scaleMode > 0) || isSelKey || isPlayKey) {
+            const bool activeRoot = (isRoot && scaleMode > 0);
             g.setColour((isSelKey || isPlayKey) ? juce::Colour(0xffffffff)
-                        : (isRoot ? juce::Colour(0xfffb923c)
-                                  : (pc == 0 ? juce::Colour(0xfff4f4f5)
-                                             : (isBlack ? juce::Colour(0xff94a3b8) : juce::Colour(0xffd4d4d8)))));
+                        : (activeRoot ? juce::Colour(0xfffb923c)
+                                      : (pc == 0 ? juce::Colour(0xfff4f4f5)
+                                                 : (isBlack ? juce::Colour(0xff94a3b8) : juce::Colour(0xffd4d4d8)))));
             g.setFont(juce::FontOptions(rowH >= 14.0f ? 10.0f : 8.5f,
-                                        (pc == 0 || isRoot || isSelKey || isPlayKey) ? juce::Font::bold : juce::Font::plain));
+                                        (pc == 0 || activeRoot || isSelKey || isPlayKey) ? juce::Font::bold : juce::Font::plain));
             g.drawText(midiToNoteLabel(static_cast<float>(midi)),
                        4, static_cast<int>(yTop), m.keyRailW - 9, static_cast<int>(std::max(10.0f, rowH)),
                        juce::Justification::centredRight);
@@ -1233,6 +1377,35 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
             g.setColour(juce::Colour(0x12ffffff));
             g.fillPath(wf);
         }
+    }
+
+    // 5b. Harmony Guide Ribbons (rendered behind lead blobs when 3rd/5th/Octave active)
+    const auto harm = readHarmonySettings();
+    if (!bypassOn && !cachedData_.notes.empty() && harm.mix01 > 0.01f &&
+        (harm.third || harm.fifth || harm.octave)) {
+        const float ribbonH = std::max(7.0f, rowH * 0.56f);
+        auto drawHarmonyLayer = [&](int degStep, float fixedSemi, juce::Colour baseCol) {
+            const float alpha = std::clamp(0.18f + harm.mix01 * 0.30f, 0.16f, 0.48f);
+            for (const auto& n : cachedData_.notes) {
+                if (n.isUnvoiced) continue;
+                const float x1 = timeToX(n.startSec, m);
+                const float x2 = timeToX(n.endSec, m);
+                const float bw = std::max(6.0f, x2 - x1);
+                if (x2 < static_cast<float>(m.gridX) - 10.0f || x1 > static_cast<float>(m.gridX + m.gridW) + 10.0f)
+                    continue;
+                const float hm = (degStep != 0)
+                                     ? VoxeraARADocumentController::diatonicShiftMidi(n.targetMidi, degStep, harm.keyRoot, harm.scaleMode)
+                                     : std::clamp(n.targetMidi + fixedSemi, 36.0f, 92.0f);
+                const float hy = midiToY(hm, m);
+                g.setColour(baseCol.withAlpha(alpha));
+                g.fillRoundedRectangle(x1, hy - ribbonH * 0.5f, bw, ribbonH, 4.0f);
+                g.setColour(baseCol.withAlpha(std::min(1.0f, alpha + 0.28f)));
+                g.drawRoundedRectangle(x1, hy - ribbonH * 0.5f, bw, ribbonH, 4.0f, 0.9f);
+            }
+        };
+        if (harm.third)  drawHarmonyLayer(2, 0.0f,   juce::Colour(0xff38bdf8)); // sky cyan 3rd
+        if (harm.fifth)  drawHarmonyLayer(4, 0.0f,   juce::Colour(0xff34d399)); // emerald 5th
+        if (harm.octave) drawHarmonyLayer(0, -12.0f, juce::Colour(0xff818cf8)); // indigo sub-octave
     }
 
     // 6. Sculpted Vovious Vibrant Pitch-Warped Organic Blobs + Original Ghost Outline
@@ -1537,27 +1710,42 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
     g.drawText(selInfo, ix + 68, headerY, m.inspectorW - 82, 13, juce::Justification::right);
 
-    const int sep1Y = headerY + (compact ? 16 : 20);
+    const int tabsY = headerY + (compact ? 17 : 21);
+    const int rowsTop = tabsY + 28;
+    const int sep1Y = rowsTop - 5;
     g.setColour(juce::Colour(0xff1c1c1f));
     g.fillRect(ix + 12, sep1Y, m.inspectorW - 24, 1);
 
-    const int rowsTop = sep1Y + (compact ? 6 : 8);
-    const int availH = std::max(210, h - rowsTop - 36);
-    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 31.0f, 44.0f);
-
-    static const char* kLabels[6] = {
-        "Pitch Shift", "Formant Shift", "Correction", "Drift Smooth", "Transition", "Vibrato Keep"
-    };
-    g.setColour(juce::Colour(0xffcbd5e1));
-    g.setFont(juce::FontOptions(10.0f));
-    for (int i = 0; i < 6; ++i) {
-        const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep);
-        if (i == 2) {
-            g.setColour(juce::Colour(0xff1c1c1f));
-            g.fillRect(ix + 12, ly - 3, m.inspectorW - 24, 1);
-            g.setColour(juce::Colour(0xffcbd5e1));
+    if (inspectorTab_ == 0) {
+        const int availH = std::max(198, h - rowsTop - 32);
+        const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 29.0f, 42.0f);
+        static const char* kLabels[6] = {
+            "Pitch Shift", "Formant Shift", "Correction", "Drift Smooth", "Transition", "Vibrato Keep"
+        };
+        g.setColour(juce::Colour(0xffcbd5e1));
+        g.setFont(juce::FontOptions(10.0f));
+        for (int i = 0; i < 6; ++i) {
+            const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep);
+            if (i == 2) {
+                g.setColour(juce::Colour(0xff1c1c1f));
+                g.fillRect(ix + 12, ly - 3, m.inspectorW - 24, 1);
+                g.setColour(juce::Colour(0xffcbd5e1));
+            }
+            g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
         }
-        g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
+    } else {
+        const int hSlidersTop = rowsTop + 62;
+        const int availH = std::max(105, h - hSlidersTop - 16);
+        const float hStep = std::clamp(static_cast<float>(availH) / 3.0f, 34.0f, 48.0f);
+        g.setColour(juce::Colour(0xff1c1c1f));
+        g.fillRect(ix + 12, hSlidersTop - 6, m.inspectorW - 24, 1);
+        static const char* kHarmLabels[3] = { "Harmony Mix", "Stereo Spread", "Formant Offset" };
+        g.setColour(juce::Colour(0xffcbd5e1));
+        g.setFont(juce::FontOptions(10.0f));
+        for (int i = 0; i < 3; ++i) {
+            const int ly = static_cast<int>(static_cast<float>(hSlidersTop) + static_cast<float>(i) * hStep);
+            g.drawText(kHarmLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
+        }
     }
 }
 
@@ -1568,7 +1756,7 @@ void VoxeraAudioProcessorEditor::resized() {
 
     // Responsive single-row toolbar: hide rightmost extras cleanly if Cubase Lower Zone is extra narrow
     const int maxBarX = w - m.inspectorW - 6;
-    const bool tight = (w - m.inspectorW < 720);
+    const bool tight = (w - m.inspectorW < 760);
     int bx = tight ? 118 : 128;
     const int by = 7;
     const int bh = 24;
@@ -1577,7 +1765,7 @@ void VoxeraAudioProcessorEditor::resized() {
     const int keyW = tight ? 42 : 48;
     const int scaleW = tight ? 46 : 54;
     keyBox_.setBounds(bx, by, keyW, bh);      bx += keyW + gap;
-    scaleBox_.setBounds(bx, by, scaleW, bh);  bx += scaleW + (tight ? 4 : 7);
+    scaleBox_.setBounds(bx, by, scaleW, bh);  bx += scaleW + gap;
 
     const int btnW = tight ? 36 : 42;
     auto placeBtn = [&](juce::TextButton& b, int bw) {
@@ -1588,6 +1776,8 @@ void VoxeraAudioProcessorEditor::resized() {
             bx += bw + gap;
         }
     };
+    placeBtn(detectKeyBtn_, tight ? 40 : 46);
+    bx += (tight ? 2 : 4);
     placeBtn(autoBtn_,   btnW);
     placeBtn(resetBtn_,  btnW);
     placeBtn(undoBtn_,   btnW - 2);
@@ -1603,24 +1793,42 @@ void VoxeraAudioProcessorEditor::resized() {
     // Match paint() inspector metrics identically
     const int compact = (h < 395) ? 1 : 0;
     const int headerY = m.topBarH + (compact ? 6 : 10);
-    const int sep1Y = headerY + (compact ? 16 : 20);
-    const int rowsTop = sep1Y + (compact ? 6 : 8);
-    const int availH = std::max(210, h - rowsTop - 36);
-    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 31.0f, 44.0f);
-
+    const int tabsY = headerY + (compact ? 17 : 21);
+    const int rowsTop = tabsY + 28;
     const int ix = w - m.inspectorW + 12;
     const int sw = m.inspectorW - 24;
+    const int tabW = (sw - 4) / 2;
+    tuneTabBtn_.setBounds(ix, tabsY, tabW, 20);
+    harmonyTabBtn_.setBounds(ix + tabW + 4, tabsY, tabW, 20);
+
+    // Tune tab layout
+    const int availH = std::max(198, h - rowsTop - 32);
+    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 29.0f, 42.0f);
     juce::Slider* sliders[6] = {
         &pitchShiftSlider_, &formantShiftSlider_, &correctionSlider_,
         &driftSmoothSlider_, &transitionMsSlider_, &vibratoKeepSlider_
     };
     for (int i = 0; i < 6; ++i) {
         const int sy = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep) + 12;
-        sliders[i]->setBounds(ix, sy, sw, 19);
+        sliders[i]->setBounds(ix, sy, sw, 18);
     }
-
-    const int togglesY = static_cast<int>(static_cast<float>(rowsTop) + 6.0f * rowStep) + 4;
+    const int togglesY = static_cast<int>(static_cast<float>(rowsTop) + 6.0f * rowStep) + 2;
     const int halfW = (sw - 4) / 2;
     formantLockToggle_.setBounds(ix, togglesY, halfW + 16, 22);
     bypassToggle_.setBounds(ix + halfW + 18, togglesY, halfW - 14, 22);
+
+    // Harmony tab layout
+    hThirdToggle_.setBounds(ix, rowsTop + 2, halfW + 4, 22);
+    hFifthToggle_.setBounds(ix + halfW + 6, rowsTop + 2, halfW - 2, 22);
+    hOctaveToggle_.setBounds(ix, rowsTop + 28, halfW + 4, 22);
+    doublerToggle_.setBounds(ix + halfW + 6, rowsTop + 28, halfW - 2, 22);
+
+    const int hSlidersTop = rowsTop + 62;
+    const int hAvailH = std::max(105, h - hSlidersTop - 16);
+    const float hStep = std::clamp(static_cast<float>(hAvailH) / 3.0f, 34.0f, 48.0f);
+    juce::Slider* hSliders[3] = { &hMixSlider_, &hSpreadSlider_, &hFormantSlider_ };
+    for (int i = 0; i < 3; ++i) {
+        const int sy = static_cast<int>(static_cast<float>(hSlidersTop) + static_cast<float>(i) * hStep) + 14;
+        hSliders[i]->setBounds(ix, sy, sw, 19);
+    }
 }

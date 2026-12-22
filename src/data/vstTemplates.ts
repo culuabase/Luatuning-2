@@ -193,6 +193,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout LuaTuningAudioProcessor::cre
         juce::StringArray { "Chromatic", "Major", "Minor" },
         0));
 
+    // Harmony & Stereo Doubler layer
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "harmony_third", 1 }, "Harmony 3rd", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "harmony_fifth", 1 }, "Harmony 5th", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "harmony_octave", 1 }, "Harmony Octave", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "doubler_on", 1 }, "Stereo Doubler", false));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "harmony_mix", 1 }, "Harmony Mix",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 35.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "harmony_spread", 1 }, "Stereo Spread",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 65.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "harmony_formant", 1 }, "Harmony Formant",
+        juce::NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f));
+
     return { params.begin(), params.end() };
 }
 
@@ -347,9 +366,11 @@ private:
     void resetSelectedNote();
     void nudgeSelectedNote(float deltaSemitones);
     void updateHistoryButtonStates();
+    void updateInspectorTabVisibility();
     void applyNotesToControllerAndRender();
     int getKeyRoot() const noexcept;
     int getScaleMode() const noexcept;
+    HarmonySettings readHarmonySettings() const noexcept;
 
     LuaTuningARADocumentController* getSpecialisedController() const noexcept;
     juce::ARAAudioSource* getActiveAudioSource() const noexcept;
@@ -400,6 +421,15 @@ private:
     float lastVibratoKeep_ = 0.88f;
     int lastKeyRoot_ = 0;
     int lastScaleMode_ = 0;
+    bool lastHThird_ = false;
+    bool lastHFifth_ = false;
+    bool lastHOctave_ = false;
+    bool lastDoubler_ = false;
+    float lastHMix_ = 0.35f;
+    float lastHSpread_ = 0.65f;
+    float lastHFormant_ = 0.0f;
+    int inspectorTab_ = 0; // 0 = Tune, 1 = Harmony
+    bool draggingRuler_ = false;
 
     // View & navigation state
     bool showBlobs_ = true;
@@ -424,6 +454,7 @@ private:
     // Top toolbar controls
     juce::ComboBox keyBox_;
     juce::ComboBox scaleBox_;
+    juce::TextButton detectKeyBtn_ { "Detect" };
     juce::TextButton autoBtn_   { "Auto" };
     juce::TextButton resetBtn_  { "Reset" };
     juce::TextButton undoBtn_   { "Undo" };
@@ -435,7 +466,11 @@ private:
     juce::TextButton labelsBtn_ { "Labels" };
     juce::TextButton fitBtn_    { "Fit" };
 
-    // Right inspector APVTS controls
+    // Right inspector tab pills
+    juce::TextButton tuneTabBtn_    { "Tune" };
+    juce::TextButton harmonyTabBtn_ { "Harmony" };
+
+    // Right inspector APVTS controls (Tune tab)
     juce::Slider pitchShiftSlider_;
     juce::Slider formantShiftSlider_;
     juce::Slider correctionSlider_;
@@ -444,6 +479,15 @@ private:
     juce::Slider vibratoKeepSlider_;
     juce::ToggleButton formantLockToggle_ { "Formant Lock" };
     juce::ToggleButton bypassToggle_ { "Bypass" };
+
+    // Right inspector APVTS controls (Harmony tab)
+    juce::ToggleButton hThirdToggle_   { "3rd Up" };
+    juce::ToggleButton hFifthToggle_   { "5th Up" };
+    juce::ToggleButton hOctaveToggle_  { "Octave" };
+    juce::ToggleButton doublerToggle_  { "Doubler" };
+    juce::Slider hMixSlider_;
+    juce::Slider hSpreadSlider_;
+    juce::Slider hFormantSlider_;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -459,6 +503,13 @@ private:
     std::unique_ptr<SliderAttachment> vibratoKeepAttach_;
     std::unique_ptr<ButtonAttachment> formantLockAttach_;
     std::unique_ptr<ButtonAttachment> bypassAttach_;
+    std::unique_ptr<ButtonAttachment> hThirdAttach_;
+    std::unique_ptr<ButtonAttachment> hFifthAttach_;
+    std::unique_ptr<ButtonAttachment> hOctaveAttach_;
+    std::unique_ptr<ButtonAttachment> doublerAttach_;
+    std::unique_ptr<SliderAttachment> hMixAttach_;
+    std::unique_ptr<SliderAttachment> hSpreadAttach_;
+    std::unique_ptr<SliderAttachment> hFormantAttach_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LuaTuningAudioProcessorEditor)
 };`;
@@ -727,6 +778,7 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     styleComboBox(keyBox_);
     styleComboBox(scaleBox_);
 
+    styleToolButton(detectKeyBtn_, false);
     styleToolButton(autoBtn_, false);
     styleToolButton(resetBtn_, false);
     styleToolButton(undoBtn_, false);
@@ -738,6 +790,12 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     styleToolButton(labelsBtn_, true);
     styleToolButton(fitBtn_, false);
 
+    styleToolButton(tuneTabBtn_, true);
+    styleToolButton(harmonyTabBtn_, true);
+    tuneTabBtn_.setToggleState(true, juce::dontSendNotification);
+    harmonyTabBtn_.setToggleState(false, juce::dontSendNotification);
+
+    detectKeyBtn_.setTooltip("Auto-detect song Key & Scale from analyzed vocal notes");
     autoBtn_.setTooltip("Snap all notes to Key/Scale using Correction %");
     resetBtn_.setTooltip("Reset all notes to original untuned pitch");
     undoBtn_.setTooltip("Undo note edit (Ctrl+Z)");
@@ -745,6 +803,39 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     splitBtn_.setTooltip("Split selected note at playhead or midpoint (S)");
     glueBtn_.setTooltip("Glue selected note with closest neighbor (G)");
     fitBtn_.setTooltip("Fit entire vocal clip into view");
+
+    detectKeyBtn_.onClick = [this] {
+        auto* ctrl = getSpecialisedController();
+        auto* src = getActiveAudioSource();
+        if (ctrl == nullptr || src == nullptr) return;
+        int detRoot = 0;
+        int detMode = 1;
+        if (ctrl->detectKeyAndScale(src, detRoot, detMode)) {
+            auto& apvts = processor_.getAPVTS();
+            if (auto* p = apvts.getParameter("key_root"))
+                p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(detRoot)));
+            if (auto* p = apvts.getParameter("scale_mode"))
+                p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(detMode)));
+            lastKeyRoot_ = detRoot;
+            lastScaleMode_ = detMode;
+            if (readHarmonySettings().anyActive()) scheduleReRender();
+            repaint();
+        }
+    };
+    tuneTabBtn_.onClick = [this] {
+        inspectorTab_ = 0;
+        tuneTabBtn_.setToggleState(true, juce::dontSendNotification);
+        harmonyTabBtn_.setToggleState(false, juce::dontSendNotification);
+        updateInspectorTabVisibility();
+        repaint();
+    };
+    harmonyTabBtn_.onClick = [this] {
+        inspectorTab_ = 1;
+        tuneTabBtn_.setToggleState(false, juce::dontSendNotification);
+        harmonyTabBtn_.setToggleState(true, juce::dontSendNotification);
+        updateInspectorTabVisibility();
+        repaint();
+    };
 
     blobsBtn_.setToggleState(showBlobs_, juce::dontSendNotification);
     curveBtn_.setToggleState(showCurve_, juce::dontSendNotification);
@@ -801,7 +892,13 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     styleSlider(transitionMsSlider_, " ms");
     styleSlider(vibratoKeepSlider_, " %");
 
-    for (auto* toggle : { &formantLockToggle_, &bypassToggle_ }) {
+    styleSlider(hMixSlider_, " %");
+    styleSlider(hSpreadSlider_, " %");
+    styleSlider(hFormantSlider_, " st");
+
+    for (auto* toggle : { &formantLockToggle_, &bypassToggle_,
+                          &hThirdToggle_, &hFifthToggle_, &hOctaveToggle_, &doublerToggle_ }) {
+        toggle->setWantsKeyboardFocus(false);
         addAndMakeVisible(*toggle);
     }
 
@@ -817,6 +914,14 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     formantLockAttach_  = std::make_unique<ButtonAttachment>(apvts, "formant_lock", formantLockToggle_);
     bypassAttach_       = std::make_unique<ButtonAttachment>(apvts, "bypass", bypassToggle_);
 
+    hThirdAttach_       = std::make_unique<ButtonAttachment>(apvts, "harmony_third", hThirdToggle_);
+    hFifthAttach_       = std::make_unique<ButtonAttachment>(apvts, "harmony_fifth", hFifthToggle_);
+    hOctaveAttach_      = std::make_unique<ButtonAttachment>(apvts, "harmony_octave", hOctaveToggle_);
+    doublerAttach_      = std::make_unique<ButtonAttachment>(apvts, "doubler_on", doublerToggle_);
+    hMixAttach_         = std::make_unique<SliderAttachment>(apvts, "harmony_mix", hMixSlider_);
+    hSpreadAttach_      = std::make_unique<SliderAttachment>(apvts, "harmony_spread", hSpreadSlider_);
+    hFormantAttach_     = std::make_unique<SliderAttachment>(apvts, "harmony_formant", hFormantSlider_);
+
     lastPitchShiftSt_   = apvts.getRawParameterValue("pitch_shift")->load();
     lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
     lastFormantLock_    = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
@@ -825,7 +930,16 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     lastVibratoKeep_    = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     lastKeyRoot_        = getKeyRoot();
     lastScaleMode_      = getScaleMode();
+    const auto hs       = readHarmonySettings();
+    lastHThird_         = hs.third;
+    lastHFifth_         = hs.fifth;
+    lastHOctave_        = hs.octave;
+    lastDoubler_        = hs.doubler;
+    lastHMix_           = hs.mix01;
+    lastHSpread_        = hs.spread01;
+    lastHFormant_       = hs.formantSt;
 
+    updateInspectorTabVisibility();
     updateHistoryButtonStates();
 
     setSize(1120, 480);
@@ -873,6 +987,45 @@ int LuaTuningAudioProcessorEditor::getScaleMode() const noexcept {
         return std::clamp(static_cast<int>(std::round(p->load())), 0, 2);
     }
     return 0;
+}
+
+HarmonySettings LuaTuningAudioProcessorEditor::readHarmonySettings() const noexcept {
+    HarmonySettings h;
+    auto& apvts = processor_.getAPVTS();
+    h.third     = apvts.getRawParameterValue("harmony_third")->load() > 0.5f;
+    h.fifth     = apvts.getRawParameterValue("harmony_fifth")->load() > 0.5f;
+    h.octave    = apvts.getRawParameterValue("harmony_octave")->load() > 0.5f;
+    h.doubler   = apvts.getRawParameterValue("doubler_on")->load() > 0.5f;
+    h.mix01     = apvts.getRawParameterValue("harmony_mix")->load() / 100.0f;
+    h.spread01  = apvts.getRawParameterValue("harmony_spread")->load() / 100.0f;
+    h.formantSt = apvts.getRawParameterValue("harmony_formant")->load();
+    h.keyRoot   = getKeyRoot();
+    h.scaleMode = getScaleMode();
+    return h;
+}
+
+void LuaTuningAudioProcessorEditor::updateInspectorTabVisibility() {
+    const bool tuneVis = (inspectorTab_ == 0);
+    const bool harmVis = (inspectorTab_ == 1);
+    for (auto* c : { static_cast<juce::Component*>(&pitchShiftSlider_),
+                     static_cast<juce::Component*>(&formantShiftSlider_),
+                     static_cast<juce::Component*>(&correctionSlider_),
+                     static_cast<juce::Component*>(&driftSmoothSlider_),
+                     static_cast<juce::Component*>(&transitionMsSlider_),
+                     static_cast<juce::Component*>(&vibratoKeepSlider_),
+                     static_cast<juce::Component*>(&formantLockToggle_),
+                     static_cast<juce::Component*>(&bypassToggle_) }) {
+        c->setVisible(tuneVis);
+    }
+    for (auto* c : { static_cast<juce::Component*>(&hThirdToggle_),
+                     static_cast<juce::Component*>(&hFifthToggle_),
+                     static_cast<juce::Component*>(&hOctaveToggle_),
+                     static_cast<juce::Component*>(&doublerToggle_),
+                     static_cast<juce::Component*>(&hMixSlider_),
+                     static_cast<juce::Component*>(&hSpreadSlider_),
+                     static_cast<juce::Component*>(&hFormantSlider_) }) {
+        c->setVisible(harmVis);
+    }
 }
 
 void LuaTuningAudioProcessorEditor::pushUndoSnapshot() {
@@ -1168,13 +1321,21 @@ void LuaTuningAudioProcessorEditor::triggerReRenderNow() {
     const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
     const float transMs = apvts.getRawParameterValue("transition_ms")->load();
     const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
+    const auto hs       = readHarmonySettings();
     lastPitchShiftSt_   = pShift;
     lastFormantShiftSt_ = fShift;
     lastFormantLock_    = fLock;
     lastDriftSmooth_    = drift01;
     lastTransitionMs_   = transMs;
     lastVibratoKeep_    = vibKeep;
-    ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep);
+    lastHThird_         = hs.third;
+    lastHFifth_         = hs.fifth;
+    lastHOctave_        = hs.octave;
+    lastDoubler_        = hs.doubler;
+    lastHMix_           = hs.mix01;
+    lastHSpread_        = hs.spread01;
+    lastHFormant_       = hs.formantSt;
+    ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep, hs);
 }
 
 void LuaTuningAudioProcessorEditor::timerCallback() {
@@ -1182,7 +1343,7 @@ void LuaTuningAudioProcessorEditor::timerCallback() {
 
     if (++araPollTick_ >= 6) {
         araPollTick_ = 0;
-        if (draggingNoteId_ < 0 && !draggingMinimap_) {
+        if (draggingNoteId_ < 0 && !draggingMinimap_ && !draggingRuler_) {
             refreshFromARA();
         }
         if (auto* ctrl = getSpecialisedController()) {
@@ -1199,20 +1360,30 @@ void LuaTuningAudioProcessorEditor::timerCallback() {
     const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     const int keyRoot   = getKeyRoot();
     const int scaleMode = getScaleMode();
+    const auto hs       = readHarmonySettings();
 
     if (keyRoot != lastKeyRoot_ || scaleMode != lastScaleMode_) {
         lastKeyRoot_ = keyRoot;
         lastScaleMode_ = scaleMode;
         needsRepaint = true;
+        if (hs.anyActive()) scheduleReRender();
     }
 
-    if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
+    const bool harmonyChanged = (hs.third != lastHThird_ || hs.fifth != lastHFifth_ ||
+                                 hs.octave != lastHOctave_ || hs.doubler != lastDoubler_ ||
+                                 std::abs(hs.mix01 - lastHMix_) > 0.008f ||
+                                 std::abs(hs.spread01 - lastHSpread_) > 0.008f ||
+                                 std::abs(hs.formantSt - lastHFormant_) > 0.04f);
+
+    if (harmonyChanged ||
+        std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
         std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
         fLock != lastFormantLock_ ||
         std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
         std::abs(transMs - lastTransitionMs_) > 0.8f ||
         std::abs(vibKeep - lastVibratoKeep_) > 0.008f) {
-        const bool curveChanged = (std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
+        const bool curveChanged = (harmonyChanged ||
+                                   std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
                                    std::abs(vibKeep - lastVibratoKeep_) > 0.008f);
         lastPitchShiftSt_   = pShift;
         lastFormantShiftSt_ = fShift;
@@ -1220,6 +1391,13 @@ void LuaTuningAudioProcessorEditor::timerCallback() {
         lastDriftSmooth_    = drift01;
         lastTransitionMs_   = transMs;
         lastVibratoKeep_    = vibKeep;
+        lastHThird_         = hs.third;
+        lastHFifth_         = hs.fifth;
+        lastHOctave_        = hs.octave;
+        lastDoubler_        = hs.doubler;
+        lastHMix_           = hs.mix01;
+        lastHSpread_        = hs.spread01;
+        lastHFormant_       = hs.formantSt;
         if (curveChanged) needsRepaint = true;
         scheduleReRender();
     }
@@ -1356,6 +1534,15 @@ void LuaTuningAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    // Ruler click seeks local playhead preview (super handy for Split at playhead!)
+    if (pos.y >= m.topBarH && pos.y < m.gridY && pos.x >= m.gridX && pos.x < m.gridX + m.gridW &&
+        cachedData_.durationSec > 0.05) {
+        draggingRuler_ = true;
+        playheadSec_ = std::clamp(xToTime(static_cast<float>(pos.x), m), 0.0, cachedData_.durationSec);
+        repaint();
+        return;
+    }
+
     const int hit = hitTestNoteId(pos);
     selectedNoteId_ = hit;
     updateHistoryButtonStates();
@@ -1383,6 +1570,12 @@ void LuaTuningAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
 void LuaTuningAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
     const auto m = computeMetrics();
     const auto pos = e.getPosition();
+
+    if (draggingRuler_ && cachedData_.durationSec > 0.05) {
+        playheadSec_ = std::clamp(xToTime(static_cast<float>(pos.x), m), 0.0, cachedData_.durationSec);
+        repaint();
+        return;
+    }
 
     if (draggingMinimap_ && cachedData_.durationSec > 0.1) {
         const double frac = std::clamp(static_cast<double>(pos.x) / std::max(1, m.gridX + m.gridW), 0.0, 1.0);
@@ -1429,6 +1622,7 @@ void LuaTuningAudioProcessorEditor::mouseUp(const juce::MouseEvent&) {
     draggingNoteId_ = -1;
     dragPushedUndo_ = false;
     draggingMinimap_ = false;
+    draggingRuler_ = false;
 }
 
 void LuaTuningAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
@@ -1652,13 +1846,14 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
         g.setColour(juce::Colour(0x55000000));
         g.drawHorizontalLine(static_cast<int>(yTop), 0.0f, static_cast<float>(m.keyRailW - 1));
 
-        if (rowH >= 10.0f || pc == 0 || isRoot || isSelKey || isPlayKey) {
+        if (rowH >= 10.0f || pc == 0 || (isRoot && scaleMode > 0) || isSelKey || isPlayKey) {
+            const bool activeRoot = (isRoot && scaleMode > 0);
             g.setColour((isSelKey || isPlayKey) ? juce::Colour(0xffffffff)
-                        : (isRoot ? juce::Colour(0xfffb923c)
-                                  : (pc == 0 ? juce::Colour(0xfff4f4f5)
-                                             : (isBlack ? juce::Colour(0xff94a3b8) : juce::Colour(0xffd4d4d8)))));
+                        : (activeRoot ? juce::Colour(0xfffb923c)
+                                      : (pc == 0 ? juce::Colour(0xfff4f4f5)
+                                                 : (isBlack ? juce::Colour(0xff94a3b8) : juce::Colour(0xffd4d4d8)))));
             g.setFont(juce::FontOptions(rowH >= 14.0f ? 10.0f : 8.5f,
-                                        (pc == 0 || isRoot || isSelKey || isPlayKey) ? juce::Font::bold : juce::Font::plain));
+                                        (pc == 0 || activeRoot || isSelKey || isPlayKey) ? juce::Font::bold : juce::Font::plain));
             g.drawText(midiToNoteLabel(static_cast<float>(midi)),
                        4, static_cast<int>(yTop), m.keyRailW - 9, static_cast<int>(std::max(10.0f, rowH)),
                        juce::Justification::centredRight);
@@ -1698,6 +1893,35 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
             g.setColour(juce::Colour(0x12ffffff));
             g.fillPath(wf);
         }
+    }
+
+    // 5b. Harmony Guide Ribbons (rendered behind lead blobs when 3rd/5th/Octave active)
+    const auto harm = readHarmonySettings();
+    if (!bypassOn && !cachedData_.notes.empty() && harm.mix01 > 0.01f &&
+        (harm.third || harm.fifth || harm.octave)) {
+        const float ribbonH = std::max(7.0f, rowH * 0.56f);
+        auto drawHarmonyLayer = [&](int degStep, float fixedSemi, juce::Colour baseCol) {
+            const float alpha = std::clamp(0.18f + harm.mix01 * 0.30f, 0.16f, 0.48f);
+            for (const auto& n : cachedData_.notes) {
+                if (n.isUnvoiced) continue;
+                const float x1 = timeToX(n.startSec, m);
+                const float x2 = timeToX(n.endSec, m);
+                const float bw = std::max(6.0f, x2 - x1);
+                if (x2 < static_cast<float>(m.gridX) - 10.0f || x1 > static_cast<float>(m.gridX + m.gridW) + 10.0f)
+                    continue;
+                const float hm = (degStep != 0)
+                                     ? LuaTuningARADocumentController::diatonicShiftMidi(n.targetMidi, degStep, harm.keyRoot, harm.scaleMode)
+                                     : std::clamp(n.targetMidi + fixedSemi, 36.0f, 92.0f);
+                const float hy = midiToY(hm, m);
+                g.setColour(baseCol.withAlpha(alpha));
+                g.fillRoundedRectangle(x1, hy - ribbonH * 0.5f, bw, ribbonH, 4.0f);
+                g.setColour(baseCol.withAlpha(std::min(1.0f, alpha + 0.28f)));
+                g.drawRoundedRectangle(x1, hy - ribbonH * 0.5f, bw, ribbonH, 4.0f, 0.9f);
+            }
+        };
+        if (harm.third)  drawHarmonyLayer(2, 0.0f,   juce::Colour(0xff38bdf8)); // sky cyan 3rd
+        if (harm.fifth)  drawHarmonyLayer(4, 0.0f,   juce::Colour(0xff34d399)); // emerald 5th
+        if (harm.octave) drawHarmonyLayer(0, -12.0f, juce::Colour(0xff818cf8)); // indigo sub-octave
     }
 
     // 6. Sculpted Vovious Vibrant Pitch-Warped Organic Blobs + Original Ghost Outline
@@ -2002,27 +2226,42 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
     g.drawText(selInfo, ix + 68, headerY, m.inspectorW - 82, 13, juce::Justification::right);
 
-    const int sep1Y = headerY + (compact ? 16 : 20);
+    const int tabsY = headerY + (compact ? 17 : 21);
+    const int rowsTop = tabsY + 28;
+    const int sep1Y = rowsTop - 5;
     g.setColour(juce::Colour(0xff1c1c1f));
     g.fillRect(ix + 12, sep1Y, m.inspectorW - 24, 1);
 
-    const int rowsTop = sep1Y + (compact ? 6 : 8);
-    const int availH = std::max(210, h - rowsTop - 36);
-    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 31.0f, 44.0f);
-
-    static const char* kLabels[6] = {
-        "Pitch Shift", "Formant Shift", "Correction", "Drift Smooth", "Transition", "Vibrato Keep"
-    };
-    g.setColour(juce::Colour(0xffcbd5e1));
-    g.setFont(juce::FontOptions(10.0f));
-    for (int i = 0; i < 6; ++i) {
-        const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep);
-        if (i == 2) {
-            g.setColour(juce::Colour(0xff1c1c1f));
-            g.fillRect(ix + 12, ly - 3, m.inspectorW - 24, 1);
-            g.setColour(juce::Colour(0xffcbd5e1));
+    if (inspectorTab_ == 0) {
+        const int availH = std::max(198, h - rowsTop - 32);
+        const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 29.0f, 42.0f);
+        static const char* kLabels[6] = {
+            "Pitch Shift", "Formant Shift", "Correction", "Drift Smooth", "Transition", "Vibrato Keep"
+        };
+        g.setColour(juce::Colour(0xffcbd5e1));
+        g.setFont(juce::FontOptions(10.0f));
+        for (int i = 0; i < 6; ++i) {
+            const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep);
+            if (i == 2) {
+                g.setColour(juce::Colour(0xff1c1c1f));
+                g.fillRect(ix + 12, ly - 3, m.inspectorW - 24, 1);
+                g.setColour(juce::Colour(0xffcbd5e1));
+            }
+            g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
         }
-        g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
+    } else {
+        const int hSlidersTop = rowsTop + 62;
+        const int availH = std::max(105, h - hSlidersTop - 16);
+        const float hStep = std::clamp(static_cast<float>(availH) / 3.0f, 34.0f, 48.0f);
+        g.setColour(juce::Colour(0xff1c1c1f));
+        g.fillRect(ix + 12, hSlidersTop - 6, m.inspectorW - 24, 1);
+        static const char* kHarmLabels[3] = { "Harmony Mix", "Stereo Spread", "Formant Offset" };
+        g.setColour(juce::Colour(0xffcbd5e1));
+        g.setFont(juce::FontOptions(10.0f));
+        for (int i = 0; i < 3; ++i) {
+            const int ly = static_cast<int>(static_cast<float>(hSlidersTop) + static_cast<float>(i) * hStep);
+            g.drawText(kHarmLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
+        }
     }
 }
 
@@ -2033,7 +2272,7 @@ void LuaTuningAudioProcessorEditor::resized() {
 
     // Responsive single-row toolbar: hide rightmost extras cleanly if Cubase Lower Zone is extra narrow
     const int maxBarX = w - m.inspectorW - 6;
-    const bool tight = (w - m.inspectorW < 720);
+    const bool tight = (w - m.inspectorW < 760);
     int bx = tight ? 118 : 128;
     const int by = 7;
     const int bh = 24;
@@ -2042,7 +2281,7 @@ void LuaTuningAudioProcessorEditor::resized() {
     const int keyW = tight ? 42 : 48;
     const int scaleW = tight ? 46 : 54;
     keyBox_.setBounds(bx, by, keyW, bh);      bx += keyW + gap;
-    scaleBox_.setBounds(bx, by, scaleW, bh);  bx += scaleW + (tight ? 4 : 7);
+    scaleBox_.setBounds(bx, by, scaleW, bh);  bx += scaleW + gap;
 
     const int btnW = tight ? 36 : 42;
     auto placeBtn = [&](juce::TextButton& b, int bw) {
@@ -2053,6 +2292,8 @@ void LuaTuningAudioProcessorEditor::resized() {
             bx += bw + gap;
         }
     };
+    placeBtn(detectKeyBtn_, tight ? 40 : 46);
+    bx += (tight ? 2 : 4);
     placeBtn(autoBtn_,   btnW);
     placeBtn(resetBtn_,  btnW);
     placeBtn(undoBtn_,   btnW - 2);
@@ -2068,26 +2309,44 @@ void LuaTuningAudioProcessorEditor::resized() {
     // Match paint() inspector metrics identically
     const int compact = (h < 395) ? 1 : 0;
     const int headerY = m.topBarH + (compact ? 6 : 10);
-    const int sep1Y = headerY + (compact ? 16 : 20);
-    const int rowsTop = sep1Y + (compact ? 6 : 8);
-    const int availH = std::max(210, h - rowsTop - 36);
-    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 31.0f, 44.0f);
-
+    const int tabsY = headerY + (compact ? 17 : 21);
+    const int rowsTop = tabsY + 28;
     const int ix = w - m.inspectorW + 12;
     const int sw = m.inspectorW - 24;
+    const int tabW = (sw - 4) / 2;
+    tuneTabBtn_.setBounds(ix, tabsY, tabW, 20);
+    harmonyTabBtn_.setBounds(ix + tabW + 4, tabsY, tabW, 20);
+
+    // Tune tab layout
+    const int availH = std::max(198, h - rowsTop - 32);
+    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 29.0f, 42.0f);
     juce::Slider* sliders[6] = {
         &pitchShiftSlider_, &formantShiftSlider_, &correctionSlider_,
         &driftSmoothSlider_, &transitionMsSlider_, &vibratoKeepSlider_
     };
     for (int i = 0; i < 6; ++i) {
         const int sy = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep) + 12;
-        sliders[i]->setBounds(ix, sy, sw, 19);
+        sliders[i]->setBounds(ix, sy, sw, 18);
     }
-
-    const int togglesY = static_cast<int>(static_cast<float>(rowsTop) + 6.0f * rowStep) + 4;
+    const int togglesY = static_cast<int>(static_cast<float>(rowsTop) + 6.0f * rowStep) + 2;
     const int halfW = (sw - 4) / 2;
     formantLockToggle_.setBounds(ix, togglesY, halfW + 16, 22);
     bypassToggle_.setBounds(ix + halfW + 18, togglesY, halfW - 14, 22);
+
+    // Harmony tab layout
+    hThirdToggle_.setBounds(ix, rowsTop + 2, halfW + 4, 22);
+    hFifthToggle_.setBounds(ix + halfW + 6, rowsTop + 2, halfW - 2, 22);
+    hOctaveToggle_.setBounds(ix, rowsTop + 28, halfW + 4, 22);
+    doublerToggle_.setBounds(ix + halfW + 6, rowsTop + 28, halfW - 2, 22);
+
+    const int hSlidersTop = rowsTop + 62;
+    const int hAvailH = std::max(105, h - hSlidersTop - 16);
+    const float hStep = std::clamp(static_cast<float>(hAvailH) / 3.0f, 34.0f, 48.0f);
+    juce::Slider* hSliders[3] = { &hMixSlider_, &hSpreadSlider_, &hFormantSlider_ };
+    for (int i = 0; i < 3; ++i) {
+        const int sy = static_cast<int>(static_cast<float>(hSlidersTop) + static_cast<float>(i) * hStep) + 14;
+        hSliders[i]->setBounds(ix, sy, sw, 19);
+    }
 }`;
 
   const araControllerH = `#pragma once
@@ -2109,9 +2368,26 @@ struct AnalyzedSourceData {
     double sampleRate = 44100.0;
 };
 
+struct HarmonySettings {
+    bool third = false;
+    bool fifth = false;
+    bool octave = false;
+    bool doubler = false;
+    float mix01 = 0.35f;
+    float spread01 = 0.65f;
+    float formantSt = 0.0f;
+    int keyRoot = 0;
+    int scaleMode = 0;
+
+    bool anyActive() const noexcept {
+        return mix01 > 0.005f && (third || fifth || octave || doubler);
+    }
+};
+
 struct RenderSnapshot {
     std::shared_ptr<const std::vector<float>> drySamples;
     std::shared_ptr<const std::vector<float>> tunedSamples;
+    std::shared_ptr<const std::vector<float>> tunedRightSamples;
     double sampleRate = 44100.0;
     int numSamples = 0;
 };
@@ -2199,19 +2475,51 @@ public:
         return std::clamp(static_cast<float>(bestMidi), 36.0f, 88.0f);
     }
 
-    // Offline message-thread re-render producing lock-free-safe audio snapshot for Cubase playback
+    static float diatonicShiftMidi(float midi, int degreeSteps, int keyRoot, int scaleMode) noexcept {
+        if (scaleMode == 0) {
+            // Chromatic fallback: degreeSteps=2 -> Maj 3rd (+4), degreeSteps=4 -> 5th (+7)
+            const float semi = (degreeSteps == 2) ? 4.0f : (degreeSteps == 4 ? 7.0f : static_cast<float>(degreeSteps) * 2.0f);
+            return std::clamp(midi + semi, 36.0f, 92.0f);
+        }
+        static constexpr int kMajor[7] = { 0, 2, 4, 5, 7, 9, 11 };
+        static constexpr int kMinor[7] = { 0, 2, 3, 5, 7, 8, 10 };
+        const int* scale = (scaleMode == 1) ? kMajor : kMinor;
+
+        const float snapped = snapMidiToScale(midi, keyRoot, scaleMode);
+        const float centsOffset = midi - snapped;
+        const int baseMidi = static_cast<int>(std::round(snapped));
+        const int rel = (((baseMidi - keyRoot) % 12) + 12) % 12;
+        int degIdx = 0;
+        for (int i = 0; i < 7; ++i) {
+            if (scale[i] == rel) { degIdx = i; break; }
+        }
+        const int oct = (baseMidi - keyRoot - rel) / 12;
+        int newDeg = degIdx + degreeSteps;
+        int newOct = oct;
+        while (newDeg >= 7) { newDeg -= 7; ++newOct; }
+        while (newDeg < 0)  { newDeg += 7; --newOct; }
+        const float shifted = static_cast<float>(keyRoot + newOct * 12 + scale[newDeg]) + centsOffset;
+        return std::clamp(shifted, 36.0f, 92.0f);
+    }
+
+    // Krumhansl-Schmuckler pitch-class profile key detection over voiced notes
+    bool detectKeyAndScale(const juce::ARAAudioSource* src, int& outKeyRoot, int& outScaleMode) const;
+
+    // Offline message-thread re-render producing lock-free-safe stereo audio snapshot for Cubase playback
     void reRenderSource(const juce::ARAAudioSource* src,
                         float globalPitchShiftSt,
                         float globalFormantShiftSt,
                         bool formantLock,
                         float driftSmooth01 = 0.0f,
                         float transitionMs = 65.0f,
-                        float vibratoKeep = 1.0f);
+                        float vibratoKeep = 1.0f,
+                        const HarmonySettings& harmony = {});
 
     // Lightweight snapshot fetch for real-time audio thread (never allocates or blocks long)
     bool tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
                                const float*& outDryPtr,
-                               const float*& outTunedPtr,
+                               const float*& outTunedLPtr,
+                               const float*& outTunedRPtr,
                                int& outNumSamples,
                                double& outSampleRate,
                                bool bypass) const noexcept;
@@ -2330,10 +2638,11 @@ bool LuaTuningARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer
         if (src == nullptr || owner_ == nullptr) continue;
 
         const float* dryPtr = nullptr;
-        const float* tunedPtr = nullptr;
+        const float* tunedLPtr = nullptr;
+        const float* tunedRPtr = nullptr;
         int cachedLen = 0;
         double srcRate = currentSampleRate_;
-        const bool hasSnap = owner_->tryCopyRenderSnapshot(src, dryPtr, tunedPtr, cachedLen, srcRate, bypass);
+        const bool hasSnap = owner_->tryCopyRenderSnapshot(src, dryPtr, tunedLPtr, tunedRPtr, cachedLen, srcRate, bypass);
         const double modOffsetSec = region->getStartInAudioModificationTime();
 
         if (!hasSnap || cachedLen <= 1) {
@@ -2353,8 +2662,9 @@ bool LuaTuningARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer
             continue;
         }
 
-        const float* readPtr = (bypass || tunedPtr == nullptr) ? dryPtr : tunedPtr;
-        if (readPtr == nullptr) continue;
+        const float* readLPtr = (bypass || tunedLPtr == nullptr) ? dryPtr : tunedLPtr;
+        const float* readRPtr = (bypass || tunedRPtr == nullptr) ? readLPtr : tunedRPtr;
+        if (readLPtr == nullptr) continue;
 
         const double rateRatio = srcRate / currentSampleRate_;
 
@@ -2368,12 +2678,24 @@ bool LuaTuningARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer
 
             const int idx = static_cast<int>(srcPos);
             const float frac = static_cast<float>(srcPos - static_cast<double>(idx));
-            const float s = (std::abs(rateRatio - 1.0) < 1e-5)
-                                ? readPtr[idx]
-                                : (readPtr[idx] + (readPtr[idx + 1] - readPtr[idx]) * frac);
+            const bool exactRate = (std::abs(rateRatio - 1.0) < 1e-5);
+            const float sL = exactRate
+                                 ? readLPtr[idx]
+                                 : (readLPtr[idx] + (readLPtr[idx + 1] - readLPtr[idx]) * frac);
+            const float sR = (readRPtr == readLPtr)
+                                 ? sL
+                                 : (exactRate
+                                        ? readRPtr[idx]
+                                        : (readRPtr[idx] + (readRPtr[idx + 1] - readRPtr[idx]) * frac));
 
-            for (int ch = 0; ch < numChannels; ++ch) {
-                buffer.addSample(ch, i, s);
+            if (numChannels >= 2) {
+                buffer.addSample(0, i, sL);
+                buffer.addSample(1, i, sR);
+                for (int ch = 2; ch < numChannels; ++ch) {
+                    buffer.addSample(ch, i, 0.5f * (sL + sR));
+                }
+            } else {
+                buffer.addSample(0, i, 0.5f * (sL + sR));
             }
         }
     }
@@ -2475,6 +2797,7 @@ void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSo
     RenderSnapshot snap;
     snap.drySamples = dryVec;
     snap.tunedSamples = dryVec;
+    snap.tunedRightSamples = dryVec;
     snap.sampleRate = sr;
     snap.numSamples = numSamples;
     {
@@ -2541,13 +2864,74 @@ void LuaTuningARADocumentController::replaceNotes(const juce::ARAAudioSource* sr
     it->second.uiData.notes = notes;
 }
 
+bool LuaTuningARADocumentController::detectKeyAndScale(const juce::ARAAudioSource* src,
+                                                    int& outKeyRoot,
+                                                    int& outScaleMode) const {
+    std::vector<luatuning::dsp::VocalNoteEvent> notesCopy;
+    {
+        std::scoped_lock lock(cacheMutex_);
+        auto it = analysisCache_.find(src);
+        if (it == analysisCache_.end() || it->second.uiData.notes.empty()) return false;
+        notesCopy = it->second.uiData.notes;
+    }
+
+    double hist[12] = {};
+    double totalWeight = 0.0;
+    for (const auto& n : notesCopy) {
+        if (n.isUnvoiced) continue;
+        const double dur = std::max(0.02, n.endSec - n.startSec);
+        const int pc = ((static_cast<int>(std::round(n.originalMidi)) % 12) + 12) % 12;
+        hist[pc] += dur;
+        totalWeight += dur;
+    }
+    if (totalWeight < 0.25) return false;
+
+    // Krumhansl-Schmuckler tonal hierarchy weights
+    static constexpr double kMajorProf[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+    static constexpr double kMinorProf[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+
+    auto pearson = [&](const double* prof, int root) {
+        double meanH = 0.0, meanP = 0.0;
+        for (int i = 0; i < 12; ++i) {
+            meanH += hist[i];
+            meanP += prof[i];
+        }
+        meanH /= 12.0;
+        meanP /= 12.0;
+        double num = 0.0, denH = 0.0, denP = 0.0;
+        for (int i = 0; i < 12; ++i) {
+            const double dh = hist[(i + root) % 12] - meanH;
+            const double dp = prof[i] - meanP;
+            num += dh * dp;
+            denH += dh * dh;
+            denP += dp * dp;
+        }
+        const double den = std::sqrt(denH * denP);
+        return (den > 1e-9) ? (num / den) : -1.0;
+    };
+
+    double bestScore = -2.0;
+    int bestRoot = 0;
+    int bestMode = 1;
+    for (int root = 0; root < 12; ++root) {
+        const double sMaj = pearson(kMajorProf, root);
+        if (sMaj > bestScore) { bestScore = sMaj; bestRoot = root; bestMode = 1; }
+        const double sMin = pearson(kMinorProf, root);
+        if (sMin > bestScore) { bestScore = sMin; bestRoot = root; bestMode = 2; }
+    }
+    outKeyRoot = bestRoot;
+    outScaleMode = bestMode;
+    return true;
+}
+
 void LuaTuningARADocumentController::reRenderSource(const juce::ARAAudioSource* src,
                                                  float globalPitchShiftSt,
                                                  float globalFormantShiftSt,
                                                  bool formantLock,
                                                  float driftSmooth01,
                                                  float transitionMs,
-                                                 float vibratoKeep) {
+                                                 float vibratoKeep,
+                                                 const HarmonySettings& harmony) {
     if (src == nullptr) return;
     std::shared_ptr<const std::vector<float>> dry;
     std::vector<luatuning::dsp::VocalNoteEvent> notesCopy;
@@ -2562,12 +2946,13 @@ void LuaTuningARADocumentController::reRenderSource(const juce::ARAAudioSource* 
     }
 
     const int nSamples = static_cast<int>(dry->size());
-    auto rendered = std::make_shared<std::vector<float>>(static_cast<size_t>(nSamples), 0.0f);
+    auto renderedL = std::make_shared<std::vector<float>>(static_cast<size_t>(nSamples), 0.0f);
+    std::shared_ptr<std::vector<float>> renderedR = renderedL;
 
     luatuning::dsp::PSOLAShifter shifter;
     shifter.prepare(sr, 512);
     shifter.renderRegion(dry->data(),
-                         rendered->data(),
+                         renderedL->data(),
                          nSamples,
                          0.0,
                          notesCopy,
@@ -2579,26 +2964,119 @@ void LuaTuningARADocumentController::reRenderSource(const juce::ARAAudioSource* 
                          transitionMs,
                          vibratoKeep);
 
-    std::shared_ptr<const std::vector<float>> oldTuned;
+    // Optional Stereo Harmony & Haas Vocal Doubler rendering (zero extra cost when disabled)
+    if (harmony.anyActive()) {
+        renderedR = std::make_shared<std::vector<float>>(*renderedL);
+        const float mix = std::clamp(harmony.mix01, 0.0f, 1.0f);
+        const float spread = std::clamp(harmony.spread01, 0.0f, 1.0f);
+        std::vector<float> voiceBuf(static_cast<size_t>(nSamples), 0.0f);
+
+        auto addPannedVoice = [&](const std::vector<float>& buf, float gain, float pan, int delaySamples, float lpAlpha) {
+            const float p = std::clamp(pan, -1.0f, 1.0f);
+            const float gL = gain * std::sqrt(0.5f * (1.0f - p));
+            const float gR = gain * std::sqrt(0.5f * (1.0f + p));
+            float lpState = 0.0f;
+            for (int i = 0; i < nSamples; ++i) {
+                const int srcIdx = i - delaySamples;
+                const float raw = (srcIdx >= 0 && srcIdx < nSamples) ? buf[static_cast<size_t>(srcIdx)] : 0.0f;
+                lpState += lpAlpha * (raw - lpState);
+                (*renderedL)[static_cast<size_t>(i)] += lpState * gL;
+                (*renderedR)[static_cast<size_t>(i)] += lpState * gR;
+            }
+        };
+
+        auto renderHarmonyVoice = [&](int degStep, float fixedSemi, float voiceGain, float pan, int delayMs, float lpAlpha) {
+            auto hNotes = notesCopy;
+            for (auto& n : hNotes) {
+                if (n.isUnvoiced) continue;
+                n.targetMidi = (degStep != 0)
+                                   ? diatonicShiftMidi(n.targetMidi, degStep, harmony.keyRoot, harmony.scaleMode)
+                                   : std::clamp(n.targetMidi + fixedSemi, 36.0f, 92.0f);
+            }
+            std::fill(voiceBuf.begin(), voiceBuf.end(), 0.0f);
+            shifter.reset();
+            shifter.renderRegion(dry->data(),
+                                 voiceBuf.data(),
+                                 nSamples,
+                                 0.0,
+                                 hNotes,
+                                 true,
+                                 false,
+                                 globalPitchShiftSt,
+                                 globalFormantShiftSt + harmony.formantSt,
+                                 std::min(1.0f, driftSmooth01 + 0.15f),
+                                 transitionMs,
+                                 vibratoKeep * 0.85f);
+            const int delaySamp = static_cast<int>(sr * (static_cast<double>(delayMs) * 0.001));
+            addPannedVoice(voiceBuf, voiceGain, pan, delaySamp, lpAlpha);
+        };
+
+        if (harmony.doubler) {
+            const float haasMs = 9.0f + spread * 12.0f;
+            const int haasL = static_cast<int>(sr * (static_cast<double>(haasMs) * 0.001));
+            const int haasR = static_cast<int>(sr * (static_cast<double>(haasMs + 4.5f) * 0.001));
+            std::fill(voiceBuf.begin(), voiceBuf.end(), 0.0f);
+            shifter.reset();
+            shifter.renderRegion(dry->data(), voiceBuf.data(), nSamples, 0.0, notesCopy, true, false,
+                                 globalPitchShiftSt + 0.09f, globalFormantShiftSt + 0.25f,
+                                 driftSmooth01, transitionMs, vibratoKeep * 0.9f);
+            addPannedVoice(voiceBuf, mix * 0.56f, -spread * 0.88f, haasL, 0.52f);
+
+            std::fill(voiceBuf.begin(), voiceBuf.end(), 0.0f);
+            shifter.reset();
+            shifter.renderRegion(dry->data(), voiceBuf.data(), nSamples, 0.0, notesCopy, true, false,
+                                 globalPitchShiftSt - 0.09f, globalFormantShiftSt - 0.25f,
+                                 driftSmooth01, transitionMs, vibratoKeep * 0.9f);
+            addPannedVoice(voiceBuf, mix * 0.56f, +spread * 0.88f, haasR, 0.52f);
+        }
+        if (harmony.third) {
+            renderHarmonyVoice(2, 0.0f, mix * 0.62f, -spread * 0.55f, 14, 0.58f);
+        }
+        if (harmony.fifth) {
+            renderHarmonyVoice(4, 0.0f, mix * 0.52f, +spread * 0.55f, 18, 0.55f);
+        }
+        if (harmony.octave) {
+            renderHarmonyVoice(0, -12.0f, mix * 0.48f, 0.0f, 8, 0.44f);
+        }
+
+        // Gentle soft-clip limiter to prevent stereo bus clipping when all layers are stacked
+        auto softLimit = [](std::vector<float>& buf) {
+            for (float& s : buf) {
+                const float a = std::abs(s);
+                if (a > 0.92f) {
+                    const float sign = (s >= 0.0f) ? 1.0f : -1.0f;
+                    s = sign * (0.92f + 0.08f * std::tanh((a - 0.92f) * 8.0f));
+                }
+            }
+        };
+        softLimit(*renderedL);
+        softLimit(*renderedR);
+    }
+
+    std::shared_ptr<const std::vector<float>> oldL, oldR;
     {
         const juce::SpinLock::ScopedLockType sl(snapshotLock_);
         auto& snap = renderSnapshots_[src];
-        oldTuned = snap.tunedSamples;
+        oldL = snap.tunedSamples;
+        oldR = snap.tunedRightSamples;
         snap.drySamples = dry;
-        snap.tunedSamples = rendered;
+        snap.tunedSamples = renderedL;
+        snap.tunedRightSamples = renderedR;
         snap.sampleRate = sr;
         snap.numSamples = nSamples;
     }
 
-    if (oldTuned && oldTuned != dry) {
+    {
         std::scoped_lock rlock(retiredMutex_);
-        retiredBuffers_.push_back(std::move(oldTuned));
+        if (oldL && oldL != dry) retiredBuffers_.push_back(std::move(oldL));
+        if (oldR && oldR != dry && oldR != oldL) retiredBuffers_.push_back(std::move(oldR));
     }
 }
 
 bool LuaTuningARADocumentController::tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
                                                         const float*& outDryPtr,
-                                                        const float*& outTunedPtr,
+                                                        const float*& outTunedLPtr,
+                                                        const float*& outTunedRPtr,
                                                         int& outNumSamples,
                                                         double& outSampleRate,
                                                         bool bypass) const noexcept {
@@ -2609,7 +3087,8 @@ bool LuaTuningARADocumentController::tryCopyRenderSnapshot(const juce::ARAAudioS
     const auto& snap = it->second;
     if (!snap.drySamples || snap.numSamples <= 0) return false;
     outDryPtr = snap.drySamples->data();
-    outTunedPtr = bypass ? outDryPtr : (snap.tunedSamples ? snap.tunedSamples->data() : outDryPtr);
+    outTunedLPtr = bypass ? outDryPtr : (snap.tunedSamples ? snap.tunedSamples->data() : outDryPtr);
+    outTunedRPtr = bypass ? outDryPtr : (snap.tunedRightSamples ? snap.tunedRightSamples->data() : outTunedLPtr);
     outNumSamples = snap.numSamples;
     outSampleRate = snap.sampleRate;
     return true;

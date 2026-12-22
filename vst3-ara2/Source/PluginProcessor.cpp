@@ -48,6 +48,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxeraAudioProcessor::create
         juce::StringArray { "Chromatic", "Major", "Minor" },
         0));
 
+    // Harmony & Stereo Doubler layer
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "harmony_third", 1 }, "Harmony 3rd", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "harmony_fifth", 1 }, "Harmony 5th", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "harmony_octave", 1 }, "Harmony Octave", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "doubler_on", 1 }, "Stereo Doubler", false));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "harmony_mix", 1 }, "Harmony Mix",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 35.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "harmony_spread", 1 }, "Stereo Spread",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 65.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "harmony_formant", 1 }, "Harmony Formant",
+        juce::NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f));
+
     return { params.begin(), params.end() };
 }
 

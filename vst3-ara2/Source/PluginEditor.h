@@ -75,9 +75,11 @@ private:
     void resetSelectedNote();
     void nudgeSelectedNote(float deltaSemitones);
     void updateHistoryButtonStates();
+    void updateInspectorTabVisibility();
     void applyNotesToControllerAndRender();
     int getKeyRoot() const noexcept;
     int getScaleMode() const noexcept;
+    HarmonySettings readHarmonySettings() const noexcept;
 
     VoxeraARADocumentController* getSpecialisedController() const noexcept;
     juce::ARAAudioSource* getActiveAudioSource() const noexcept;
@@ -128,6 +130,15 @@ private:
     float lastVibratoKeep_ = 0.88f;
     int lastKeyRoot_ = 0;
     int lastScaleMode_ = 0;
+    bool lastHThird_ = false;
+    bool lastHFifth_ = false;
+    bool lastHOctave_ = false;
+    bool lastDoubler_ = false;
+    float lastHMix_ = 0.35f;
+    float lastHSpread_ = 0.65f;
+    float lastHFormant_ = 0.0f;
+    int inspectorTab_ = 0; // 0 = Tune, 1 = Harmony
+    bool draggingRuler_ = false;
 
     // View & navigation state
     bool showBlobs_ = true;
@@ -152,6 +163,7 @@ private:
     // Top toolbar controls
     juce::ComboBox keyBox_;
     juce::ComboBox scaleBox_;
+    juce::TextButton detectKeyBtn_ { "Detect" };
     juce::TextButton autoBtn_   { "Auto" };
     juce::TextButton resetBtn_  { "Reset" };
     juce::TextButton undoBtn_   { "Undo" };
@@ -163,7 +175,11 @@ private:
     juce::TextButton labelsBtn_ { "Labels" };
     juce::TextButton fitBtn_    { "Fit" };
 
-    // Right inspector APVTS controls
+    // Right inspector tab pills
+    juce::TextButton tuneTabBtn_    { "Tune" };
+    juce::TextButton harmonyTabBtn_ { "Harmony" };
+
+    // Right inspector APVTS controls (Tune tab)
     juce::Slider pitchShiftSlider_;
     juce::Slider formantShiftSlider_;
     juce::Slider correctionSlider_;
@@ -172,6 +188,15 @@ private:
     juce::Slider vibratoKeepSlider_;
     juce::ToggleButton formantLockToggle_ { "Formant Lock" };
     juce::ToggleButton bypassToggle_ { "Bypass" };
+
+    // Right inspector APVTS controls (Harmony tab)
+    juce::ToggleButton hThirdToggle_   { "3rd Up" };
+    juce::ToggleButton hFifthToggle_   { "5th Up" };
+    juce::ToggleButton hOctaveToggle_  { "Octave" };
+    juce::ToggleButton doublerToggle_  { "Doubler" };
+    juce::Slider hMixSlider_;
+    juce::Slider hSpreadSlider_;
+    juce::Slider hFormantSlider_;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -187,6 +212,13 @@ private:
     std::unique_ptr<SliderAttachment> vibratoKeepAttach_;
     std::unique_ptr<ButtonAttachment> formantLockAttach_;
     std::unique_ptr<ButtonAttachment> bypassAttach_;
+    std::unique_ptr<ButtonAttachment> hThirdAttach_;
+    std::unique_ptr<ButtonAttachment> hFifthAttach_;
+    std::unique_ptr<ButtonAttachment> hOctaveAttach_;
+    std::unique_ptr<ButtonAttachment> doublerAttach_;
+    std::unique_ptr<SliderAttachment> hMixAttach_;
+    std::unique_ptr<SliderAttachment> hSpreadAttach_;
+    std::unique_ptr<SliderAttachment> hFormantAttach_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VoxeraAudioProcessorEditor)
 };

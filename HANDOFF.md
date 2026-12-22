@@ -1,7 +1,7 @@
 # LửaTuning — Project Handoff Guide (Continue from GitHub)
 
 - **Product Name:** LửaTuning (Next-gen Vocal Pitch Editor, AI Tuning & Cubase ARA 2 Plugin)
-- **Current Version: `v1.8.1`**
+- **Current Version: `v1.9.0`**
 - **Last Updated: `2026-12-22`**
 - **Primary Language:** Vietnamese UI with standard pro-audio English terms (`Pitch`, `Formant`, `Vibrato`, `Drift`, `Sibilance`, `Cents`, `Scale`, `ARA 2`, `VST3`).
 
@@ -66,6 +66,7 @@
 ---
 
 ## 4. Changelog Summary (Recent)
+- **`v1.9.0`** — Added **Native Stereo Harmony & Haas Doubler Engine + One-Click Auto Key Detection** inside Cubase VST3/ARA 2: added 7 APVTS Harmony parameters (`harmony_third`, `harmony_fifth`, `harmony_octave`, `doubler_on`, `harmony_mix`, `harmony_spread`, `harmony_formant`) persisted in `.cpr`; upgraded `RenderSnapshot` & `VoxeraARAPlaybackRenderer` to **true stereo L/R playback** (zero overhead when harmonies are off) with diatonic 3rd/5th, sub-octave, Haas-delayed detuned stereo Doubler, formant offset, and soft-clip safety limiter; added **Krumhansl-Schmuckler tonal key detection** (`Detect` button in toolbar); added **`Tune | Harmony` inspector tabs**, **translucent harmony guide ribbons** behind lead blobs, **ruler click/drag-to-seek** for exact `Split` placement, and crisp root-label behavior (`C4` bright orange only when `Maj`/`Min` active); synced all 5 C++ files to `src/data/vstTemplates.ts`.
 - **`v1.8.0`** — Completed **Vovious-parity editing workflow & diatonic Key/Scale engine** inside native Cubase VST3/ARA 2: added APVTS `key_root` (`C..B`) & `scale_mode` (`Chr`/`Maj`/`Min`) dropdowns persisted in `.cpr` with **diatonic row shading, amber tonic markers, and scale-aware `Auto`/drag/double-click snapping**; added **hollow ghost original-pitch outlines + vertical shift tethers** when dragging notes (so shifted notes like `C#4 (+1.2st)` clearly show distance from original pitch); upgraded the **left piano key rail** with matte natural/recessed black key caps and live violet/emerald key glow for selected & playing notes; added **Undo/Redo** (`Ctrl+Z`/`Ctrl+Y`, 40-step bounded stack), **Split** (`S`, at playhead or midpoint), **Glue** (`G`, merges closest neighbor), **Right-click per-note reset**, **Up/Down arrow nudging** (`Shift` = ±0.1st), hover tooltips/cursor (`UpDownResizeCursor`), and overflow-safe responsive toolbar layout; synced all 5 C++ files to `src/data/vstTemplates.ts`.
 - **`v1.7.1`** — Fixed Windows VST3 build error `C2440: cannot convert from 'const std::string' to 'const char *'` in `vst3-ara2/Source/ARADocumentController.cpp` (`audioSource->getPersistentID()` returns `const std::string&` in ARA SDK 2.2.0 / JUCE 8; switched to `const std::string&` + `!rawId.empty()` / `rawId.c_str()`, synced to `src/data/vstTemplates.ts`).
 - **`v1.7.0`** — Connected **all 6 inspector tuning macros** (`Pitch Shift`, `Formant Shift`, `Correction`, `Drift Smooth`, `Transition`, `Vibrato Keep`) directly to live C++ ARA 2 audio & UI: upgraded `PSOLAShifter` with sample-rate-independent slow-drift / vibrato splitting, contour-aware shifting, raised-cosine legato glides across touching notes, and continuous grain phase (bit-transparent when unedited); added **Cubase `.cpr` note-edit persistence** (`doStoreObjectsToStream` / `doRestoreObjectsFromStream` with `"LTU1"` header + `pendingEdits_` deferred restore); wired live `Drift Smooth`/`Vibrato Keep` flattening onto the white pitch curve & blobs and added selected-note `Δst` readout in `PluginEditor.cpp` (synced to `src/data/vstTemplates.ts`).
@@ -81,7 +82,6 @@
 
 ## 5. Recommended Next Milestones (Tiếp tục phát triển từ đây)
 
-1. **Harmony & Doubler Stereo Engine in Native VST3/ARA 2:** Mirror the Web Studio's diatonic 3rd/5th/Octave/Doubler layer inside `vst3-ara2/` (APVTS toggles/levels + stereo Haas rendering inside `VoxeraARAPlaybackRenderer`).
-2. **True Spectral Envelope / LPC Formant Warping (Web & C++20):** Upgrade the 1-pole formant tilt in `psolaEngine.ts` and `vst3-ara2/Source/AudioEngine/PSOLAShifter.cpp` to a true STFT/cepstral envelope lifter for studio-grade >±5 semitone shifts.
-3. **Auto Key Detection from Vocal Notes:** Analyze pitch-class histogram inside `ARADocumentController` to propose/set the song's root key & Major/Minor scale automatically with one click.
-4. **Separate Harmony Stem Export & Release Installer:** Multi-stem harmony ZIP export on Web + Inno Setup Windows installer in `.github/workflows/build-vst3.yml`.
+1. **True Spectral Envelope / STFT Cepstral Formant Warping (Web & C++20):** Upgrade the 1-pole formant tilt in `psolaEngine.ts` and `vst3-ara2/Source/AudioEngine/PSOLAShifter.cpp` to a true STFT/cepstral envelope lifter for studio-grade >±5 semitone shifts.
+2. **Per-Note Formant / Vibrato / Gain Overrides in Cubase:** Allow clicking a note to tweak its own local `Vibrato`, `Formant`, and `Gain` independently from global sliders (exact Melodyne/Vovious per-blob depth).
+3. **Separate Harmony Stem Export & Inno Setup Installer:** Multi-stem harmony ZIP export on Web + Inno Setup Windows installer (`.exe` auto-copies to `C:\Program Files\Common Files\VST3`) in `.github/workflows/build-vst3.yml`.

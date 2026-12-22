@@ -17,9 +17,26 @@ struct AnalyzedSourceData {
     double sampleRate = 44100.0;
 };
 
+struct HarmonySettings {
+    bool third = false;
+    bool fifth = false;
+    bool octave = false;
+    bool doubler = false;
+    float mix01 = 0.35f;
+    float spread01 = 0.65f;
+    float formantSt = 0.0f;
+    int keyRoot = 0;
+    int scaleMode = 0;
+
+    bool anyActive() const noexcept {
+        return mix01 > 0.005f && (third || fifth || octave || doubler);
+    }
+};
+
 struct RenderSnapshot {
     std::shared_ptr<const std::vector<float>> drySamples;
     std::shared_ptr<const std::vector<float>> tunedSamples;
+    std::shared_ptr<const std::vector<float>> tunedRightSamples;
     double sampleRate = 44100.0;
     int numSamples = 0;
 };
@@ -107,19 +124,51 @@ public:
         return std::clamp(static_cast<float>(bestMidi), 36.0f, 88.0f);
     }
 
-    // Offline message-thread re-render producing lock-free-safe audio snapshot for Cubase playback
+    static float diatonicShiftMidi(float midi, int degreeSteps, int keyRoot, int scaleMode) noexcept {
+        if (scaleMode == 0) {
+            // Chromatic fallback: degreeSteps=2 -> Maj 3rd (+4), degreeSteps=4 -> 5th (+7)
+            const float semi = (degreeSteps == 2) ? 4.0f : (degreeSteps == 4 ? 7.0f : static_cast<float>(degreeSteps) * 2.0f);
+            return std::clamp(midi + semi, 36.0f, 92.0f);
+        }
+        static constexpr int kMajor[7] = { 0, 2, 4, 5, 7, 9, 11 };
+        static constexpr int kMinor[7] = { 0, 2, 3, 5, 7, 8, 10 };
+        const int* scale = (scaleMode == 1) ? kMajor : kMinor;
+
+        const float snapped = snapMidiToScale(midi, keyRoot, scaleMode);
+        const float centsOffset = midi - snapped;
+        const int baseMidi = static_cast<int>(std::round(snapped));
+        const int rel = (((baseMidi - keyRoot) % 12) + 12) % 12;
+        int degIdx = 0;
+        for (int i = 0; i < 7; ++i) {
+            if (scale[i] == rel) { degIdx = i; break; }
+        }
+        const int oct = (baseMidi - keyRoot - rel) / 12;
+        int newDeg = degIdx + degreeSteps;
+        int newOct = oct;
+        while (newDeg >= 7) { newDeg -= 7; ++newOct; }
+        while (newDeg < 0)  { newDeg += 7; --newOct; }
+        const float shifted = static_cast<float>(keyRoot + newOct * 12 + scale[newDeg]) + centsOffset;
+        return std::clamp(shifted, 36.0f, 92.0f);
+    }
+
+    // Krumhansl-Schmuckler pitch-class profile key detection over voiced notes
+    bool detectKeyAndScale(const juce::ARAAudioSource* src, int& outKeyRoot, int& outScaleMode) const;
+
+    // Offline message-thread re-render producing lock-free-safe stereo audio snapshot for Cubase playback
     void reRenderSource(const juce::ARAAudioSource* src,
                         float globalPitchShiftSt,
                         float globalFormantShiftSt,
                         bool formantLock,
                         float driftSmooth01 = 0.0f,
                         float transitionMs = 65.0f,
-                        float vibratoKeep = 1.0f);
+                        float vibratoKeep = 1.0f,
+                        const HarmonySettings& harmony = {});
 
     // Lightweight snapshot fetch for real-time audio thread (never allocates or blocks long)
     bool tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
                                const float*& outDryPtr,
-                               const float*& outTunedPtr,
+                               const float*& outTunedLPtr,
+                               const float*& outTunedRPtr,
                                int& outNumSamples,
                                double& outSampleRate,
                                bool bypass) const noexcept;
