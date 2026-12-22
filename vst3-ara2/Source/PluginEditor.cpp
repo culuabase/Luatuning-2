@@ -201,6 +201,7 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
                 const float corr = processor_.getAPVTS().getRawParameterValue("correction")->load() / 100.0f;
                 ctrl->applyAutoCorrection(src, corr);
                 cachedData_ = ctrl->copyAnalyzedSource(src);
+                triggerReRenderNow();
                 repaint();
             }
         }
@@ -210,6 +211,7 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
             if (auto* src = getActiveAudioSource()) {
                 ctrl->resetNotes(src);
                 cachedData_ = ctrl->copyAnalyzedSource(src);
+                triggerReRenderNow();
                 repaint();
             }
         }
@@ -252,12 +254,16 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     formantLockAttach_  = std::make_unique<ButtonAttachment>(apvts, "formant_lock", formantLockToggle_);
     bypassAttach_       = std::make_unique<ButtonAttachment>(apvts, "bypass", bypassToggle_);
 
+    lastPitchShiftSt_ = apvts.getRawParameterValue("pitch_shift")->load();
+    lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
+    lastFormantLock_ = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+
     setSize(1080, 480);
     setResizeLimits(720, 340, 2560, 1440);
     setResizable(true, true);
 
     refreshFromARA();
-    startTimerHz(4);
+    startTimerHz(25);
 }
 
 VoxeraAudioProcessorEditor::~VoxeraAudioProcessorEditor() {
@@ -360,15 +366,85 @@ void VoxeraAudioProcessorEditor::refreshFromARA() {
             viewSpanSec_ = std::clamp(cachedData_.durationSec, 3.5, 5.5);
             isFitAll_ = false;
             fitMidiRangeToNotes();
+            scheduleReRender();
         }
         repaint();
     }
 }
 
+void VoxeraAudioProcessorEditor::scheduleReRender() {
+    renderDirty_ = true;
+    renderCooldownTicks_ = 3; // ~120ms debounce so slider drags stay buttery smooth
+}
+
+void VoxeraAudioProcessorEditor::triggerReRenderNow() {
+    renderDirty_ = false;
+    renderCooldownTicks_ = 0;
+    auto* ctrl = getSpecialisedController();
+    auto* src = getActiveAudioSource();
+    if (ctrl == nullptr || src == nullptr) return;
+    auto& apvts = processor_.getAPVTS();
+    const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
+    const float fShift = apvts.getRawParameterValue("formant_shift")->load();
+    const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    lastPitchShiftSt_ = pShift;
+    lastFormantShiftSt_ = fShift;
+    lastFormantLock_ = fLock;
+    ctrl->reRenderSource(src, pShift, fShift, fLock);
+}
+
 void VoxeraAudioProcessorEditor::timerCallback() {
-    if (draggingNoteId_ < 0 && !draggingMinimap_) {
-        refreshFromARA();
+    bool needsRepaint = false;
+
+    // 1. Poll ARA document analysis & clean up retired audio buffers (~4 Hz)
+    if (++araPollTick_ >= 6) {
+        araPollTick_ = 0;
+        if (draggingNoteId_ < 0 && !draggingMinimap_) {
+            refreshFromARA();
+        }
+        if (auto* ctrl = getSpecialisedController()) {
+            ctrl->collectGarbageSnapshots();
+        }
     }
+
+    // 2. Watch APVTS tuning controls to re-render ARA playback automatically
+    auto& apvts = processor_.getAPVTS();
+    const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
+    const float fShift = apvts.getRawParameterValue("formant_shift")->load();
+    const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
+        std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
+        fLock != lastFormantLock_) {
+        lastPitchShiftSt_ = pShift;
+        lastFormantShiftSt_ = fShift;
+        lastFormantLock_ = fLock;
+        scheduleReRender();
+    }
+
+    if (renderDirty_) {
+        if (--renderCooldownTicks_ <= 0) {
+            triggerReRenderNow();
+        }
+    }
+
+    // 3. Smooth live playhead sync from Cubase ARA transport (25 Hz)
+    if (auto* ctrl = getSpecialisedController()) {
+        const double ph = ctrl->getLastPlaybackTimeSec();
+        const bool pl = ctrl->getLastIsPlaying();
+        if (std::abs(ph - playheadSec_) > 0.008 || pl != isPlaying_) {
+            playheadSec_ = ph;
+            isPlaying_ = pl;
+            if (isPlaying_ && cachedData_.durationSec > 0.5 && !draggingMinimap_) {
+                if (playheadSec_ > viewStartSec_ + viewSpanSec_ * 0.94 || playheadSec_ < viewStartSec_) {
+                    viewStartSec_ = std::clamp(playheadSec_ - viewSpanSec_ * 0.12,
+                                               0.0, std::max(0.0, cachedData_.durationSec - viewSpanSec_));
+                }
+            }
+            needsRepaint = true;
+        }
+    }
+
+    if (needsRepaint) repaint();
 }
 
 VoxeraAudioProcessorEditor::LayoutMetrics VoxeraAudioProcessorEditor::computeMetrics() const noexcept {
@@ -495,6 +571,9 @@ void VoxeraAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void VoxeraAudioProcessorEditor::mouseUp(const juce::MouseEvent&) {
+    if (draggingNoteId_ >= 0) {
+        triggerReRenderNow();
+    }
     draggingNoteId_ = -1;
     draggingMinimap_ = false;
 }
@@ -510,6 +589,7 @@ void VoxeraAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
                     ctrl->setNoteTargetMidi(src, hit, n.targetMidi);
                 }
             }
+            triggerReRenderNow();
             break;
         }
     }
@@ -558,8 +638,8 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         statusText = "VST3 INSERT";
         statusCol = juce::Colour(0xfff97316);
     } else if (noteCount > 0) {
-        statusText = "ARA 2 LIVE | " + juce::String(noteCount) + " notes";
-        statusCol = juce::Colour(0xffa78bfa);
+        statusText = (isPlaying_ ? "ARA 2 PLAY | " : "ARA 2 LIVE | ") + juce::String(noteCount) + " notes";
+        statusCol = isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xffa78bfa);
     } else if (araSampleAccessOk_) {
         statusText = "ARA 2 | READY";
         statusCol = juce::Colour(0xff38bdf8);
@@ -738,9 +818,9 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                         amp = p0.rms + (p1.rms - p0.rms) * frac;
                         if (p0.voiced && p1.voiced) {
                             const float localMidi = p0.midiPitch + (p1.midiPitch - p0.midiPitch) * frac;
-                            dev = std::clamp(localMidi - n.originalMidi, -0.95f, 0.95f);
+                            dev = std::clamp(localMidi - n.originalMidi, -0.85f, 0.85f);
                         } else if (p0.voiced) {
-                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.95f, 0.95f);
+                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.85f, 0.85f);
                         }
                     }
 
@@ -834,10 +914,10 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                 }
             }
             if (!pitchLine.isEmpty()) {
-                g.setColour(juce::Colour(0x30ffffff));
-                g.strokePath(pitchLine, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.setColour(juce::Colour(0xf8ffffff));
-                g.strokePath(pitchLine, juce::PathStrokeType(1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(juce::Colour(0x48000000));
+                g.strokePath(pitchLine, juce::PathStrokeType(3.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(juce::Colour(0xfaffffff));
+                g.strokePath(pitchLine, juce::PathStrokeType(1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
         }
     } else {
@@ -899,6 +979,27 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         g.fillRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f);
         g.setColour(juce::Colour(0xf0e8e6ec));
         g.drawRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f, 1.8f);
+
+        // Live playhead marker on minimap
+        if (playheadSec_ > 0.0 || isPlaying_) {
+            const float pmx = std::clamp(static_cast<float>(playheadSec_ / cachedData_.durationSec) * mmW, 0.0f, mmW);
+            g.setColour(isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xd9ffffff));
+            g.fillRect(pmx - 0.75f, static_cast<float>(m.minimapY + 1), 1.5f, static_cast<float>(m.minimapH - 2));
+        }
+    }
+
+    // Live vertical playhead cursor across main grid + ruler triangle head
+    if ((playheadSec_ > 0.0 || isPlaying_) && cachedData_.durationSec > 0.05) {
+        const float phx = timeToX(playheadSec_, m);
+        if (phx >= static_cast<float>(m.gridX) && phx <= static_cast<float>(m.gridX + m.gridW)) {
+            g.setColour(isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xf0ffffff));
+            g.drawVerticalLine(static_cast<int>(phx), static_cast<float>(m.topBarH + 14), static_cast<float>(m.gridY + m.gridH));
+            juce::Path head;
+            head.addTriangle(phx - 5.0f, static_cast<float>(m.gridY - 11),
+                             phx + 5.0f, static_cast<float>(m.gridY - 11),
+                             phx, static_cast<float>(m.gridY - 2));
+            g.fillPath(head);
+        }
     }
 
     // 9. Right Structured Inspector Panel (ZERO overlap at 340px+ Cubase Lower Zone!)

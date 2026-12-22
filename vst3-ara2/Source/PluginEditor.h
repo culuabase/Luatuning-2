@@ -45,6 +45,8 @@ private:
     void styleSlider(juce::Slider& slider, const juce::String& suffix);
     void styleToolButton(juce::TextButton& btn, bool isToggle);
     void refreshFromARA();
+    void scheduleReRender();
+    void triggerReRenderNow();
 
     VoxeraARADocumentController* getSpecialisedController() const noexcept;
     juce::ARAAudioSource* getActiveAudioSource() const noexcept;
@@ -76,6 +78,16 @@ private:
     AnalyzedSourceData cachedData_;
     const juce::ARAAudioSource* activeSourcePtr_ = nullptr;
     bool araSampleAccessOk_ = false;
+
+    // Live playback & debounced re-render sync
+    double playheadSec_ = 0.0;
+    bool isPlaying_ = false;
+    bool renderDirty_ = false;
+    int renderCooldownTicks_ = 0;
+    int araPollTick_ = 0;
+    float lastPitchShiftSt_ = 0.0f;
+    float lastFormantShiftSt_ = 0.0f;
+    bool lastFormantLock_ = true;
 
     // View & navigation state
     bool showBlobs_ = true;

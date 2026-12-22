@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "ARADocumentController.h"
 #include "AudioEngine/VocalPresetConfig.h"
 
 VoxeraAudioProcessor::VoxeraAudioProcessor()
@@ -44,17 +45,29 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxeraAudioProcessor::create
 
 void VoxeraAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     shifter_.prepare(sampleRate, samplesPerBlock);
+    if (isBoundToARA()) {
+        prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
+    }
 }
 
 void VoxeraAudioProcessor::releaseResources() {
     shifter_.reset();
+    if (isBoundToARA()) {
+        releaseResourcesForARA();
+    }
 }
 
 void VoxeraAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
 
     if (isBoundToARA()) {
-        // Rendered via ARAPlaybackRenderer directly from Cubase AudioModification
+        const bool bypass = apvts_.getRawParameterValue("bypass")->load() > 0.5f;
+        if (auto* renderer = getPlaybackRenderer<VoxeraARAPlaybackRenderer>()) {
+            renderer->setBypass(bypass);
+        }
+        if (processBlockForARA(buffer, isNonRealtime() ? Realtime::no : Realtime::yes, getPlayHead())) {
+            return;
+        }
         return;
     }
 

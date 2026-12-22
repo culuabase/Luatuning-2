@@ -296,14 +296,18 @@ std::vector<VocalNoteEvent> PitchDetector::segmentBuffer(std::span<const float> 
         std::vector<float> voicedPitches;
         slice.reserve(static_cast<size_t>(segEnd - segStart));
 
+        float sumRms = 0.0f;
         for (int k = segStart; k < segEnd; ++k) {
-            slice.push_back(frames[static_cast<size_t>(k)]);
-            if (frames[static_cast<size_t>(k)].voiced) {
-                voicedPitches.push_back(frames[static_cast<size_t>(k)].midiPitch);
+            const auto& f = frames[static_cast<size_t>(k)];
+            slice.push_back(f);
+            if (f.voiced) {
+                voicedPitches.push_back(f.midiPitch);
+                sumRms += f.rms;
             }
         }
+        const float meanRms = voicedPitches.empty() ? 0.0f : (sumRms / static_cast<float>(voicedPitches.size()));
 
-        if (dur >= 0.06 && voicedPitches.size() >= 6) {
+        if (dur >= 0.072 && voicedPitches.size() >= 7 && meanRms >= 0.085f) {
             std::sort(voicedPitches.begin(), voicedPitches.end());
             const size_t trim = static_cast<size_t>(static_cast<float>(voicedPitches.size()) * 0.16f);
             const size_t endIdx = std::max(trim + 1, voicedPitches.size() - trim);

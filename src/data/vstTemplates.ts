@@ -145,6 +145,7 @@ private:
 
   const pluginProcessorCpp = `#include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "ARADocumentController.h"
 #include "AudioEngine/VocalPresetConfig.h"
 
 LuaTuningAudioProcessor::LuaTuningAudioProcessor()
@@ -187,16 +188,29 @@ juce::AudioProcessorValueTreeState::ParameterLayout LuaTuningAudioProcessor::cre
 
 void LuaTuningAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     shifter_.prepare(sampleRate, samplesPerBlock);
+    if (isBoundToARA()) {
+        prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
+    }
 }
 
 void LuaTuningAudioProcessor::releaseResources() {
     shifter_.reset();
+    if (isBoundToARA()) {
+        releaseResourcesForARA();
+    }
 }
 
 void LuaTuningAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
 
     if (isBoundToARA()) {
+        const bool bypass = apvts_.getRawParameterValue("bypass")->load() > 0.5f;
+        if (auto* renderer = getPlaybackRenderer<LuaTuningARAPlaybackRenderer>()) {
+            renderer->setBypass(bypass);
+        }
+        if (processBlockForARA(buffer, isNonRealtime() ? Realtime::no : Realtime::yes, getPlayHead())) {
+            return;
+        }
         return;
     }
 
@@ -292,6 +306,8 @@ private:
     void styleSlider(juce::Slider& slider, const juce::String& suffix);
     void styleToolButton(juce::TextButton& btn, bool isToggle);
     void refreshFromARA();
+    void scheduleReRender();
+    void triggerReRenderNow();
 
     LuaTuningARADocumentController* getSpecialisedController() const noexcept;
     juce::ARAAudioSource* getActiveAudioSource() const noexcept;
@@ -322,6 +338,15 @@ private:
     AnalyzedSourceData cachedData_;
     const juce::ARAAudioSource* activeSourcePtr_ = nullptr;
     bool araSampleAccessOk_ = false;
+
+    double playheadSec_ = 0.0;
+    bool isPlaying_ = false;
+    bool renderDirty_ = false;
+    int renderCooldownTicks_ = 0;
+    int araPollTick_ = 0;
+    float lastPitchShiftSt_ = 0.0f;
+    float lastFormantShiftSt_ = 0.0f;
+    bool lastFormantLock_ = true;
 
     bool showBlobs_ = true;
     bool showCurve_ = true;
@@ -563,6 +588,7 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
                 const float corr = processor_.getAPVTS().getRawParameterValue("correction")->load() / 100.0f;
                 ctrl->applyAutoCorrection(src, corr);
                 cachedData_ = ctrl->copyAnalyzedSource(src);
+                triggerReRenderNow();
                 repaint();
             }
         }
@@ -572,6 +598,7 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
             if (auto* src = getActiveAudioSource()) {
                 ctrl->resetNotes(src);
                 cachedData_ = ctrl->copyAnalyzedSource(src);
+                triggerReRenderNow();
                 repaint();
             }
         }
@@ -614,12 +641,16 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     formantLockAttach_  = std::make_unique<ButtonAttachment>(apvts, "formant_lock", formantLockToggle_);
     bypassAttach_       = std::make_unique<ButtonAttachment>(apvts, "bypass", bypassToggle_);
 
+    lastPitchShiftSt_ = apvts.getRawParameterValue("pitch_shift")->load();
+    lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
+    lastFormantLock_ = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+
     setSize(1080, 480);
     setResizeLimits(720, 340, 2560, 1440);
     setResizable(true, true);
 
     refreshFromARA();
-    startTimerHz(4);
+    startTimerHz(25);
 }
 
 LuaTuningAudioProcessorEditor::~LuaTuningAudioProcessorEditor() {
@@ -721,15 +752,82 @@ void LuaTuningAudioProcessorEditor::refreshFromARA() {
             viewSpanSec_ = std::clamp(cachedData_.durationSec, 3.5, 5.5);
             isFitAll_ = false;
             fitMidiRangeToNotes();
+            scheduleReRender();
         }
         repaint();
     }
 }
 
+void LuaTuningAudioProcessorEditor::scheduleReRender() {
+    renderDirty_ = true;
+    renderCooldownTicks_ = 3;
+}
+
+void LuaTuningAudioProcessorEditor::triggerReRenderNow() {
+    renderDirty_ = false;
+    renderCooldownTicks_ = 0;
+    auto* ctrl = getSpecialisedController();
+    auto* src = getActiveAudioSource();
+    if (ctrl == nullptr || src == nullptr) return;
+    auto& apvts = processor_.getAPVTS();
+    const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
+    const float fShift = apvts.getRawParameterValue("formant_shift")->load();
+    const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    lastPitchShiftSt_ = pShift;
+    lastFormantShiftSt_ = fShift;
+    lastFormantLock_ = fLock;
+    ctrl->reRenderSource(src, pShift, fShift, fLock);
+}
+
 void LuaTuningAudioProcessorEditor::timerCallback() {
-    if (draggingNoteId_ < 0 && !draggingMinimap_) {
-        refreshFromARA();
+    bool needsRepaint = false;
+
+    if (++araPollTick_ >= 6) {
+        araPollTick_ = 0;
+        if (draggingNoteId_ < 0 && !draggingMinimap_) {
+            refreshFromARA();
+        }
+        if (auto* ctrl = getSpecialisedController()) {
+            ctrl->collectGarbageSnapshots();
+        }
     }
+
+    auto& apvts = processor_.getAPVTS();
+    const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
+    const float fShift = apvts.getRawParameterValue("formant_shift")->load();
+    const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
+        std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
+        fLock != lastFormantLock_) {
+        lastPitchShiftSt_ = pShift;
+        lastFormantShiftSt_ = fShift;
+        lastFormantLock_ = fLock;
+        scheduleReRender();
+    }
+
+    if (renderDirty_) {
+        if (--renderCooldownTicks_ <= 0) {
+            triggerReRenderNow();
+        }
+    }
+
+    if (auto* ctrl = getSpecialisedController()) {
+        const double ph = ctrl->getLastPlaybackTimeSec();
+        const bool pl = ctrl->getLastIsPlaying();
+        if (std::abs(ph - playheadSec_) > 0.008 || pl != isPlaying_) {
+            playheadSec_ = ph;
+            isPlaying_ = pl;
+            if (isPlaying_ && cachedData_.durationSec > 0.5 && !draggingMinimap_) {
+                if (playheadSec_ > viewStartSec_ + viewSpanSec_ * 0.94 || playheadSec_ < viewStartSec_) {
+                    viewStartSec_ = std::clamp(playheadSec_ - viewSpanSec_ * 0.12,
+                                               0.0, std::max(0.0, cachedData_.durationSec - viewSpanSec_));
+                }
+            }
+            needsRepaint = true;
+        }
+    }
+
+    if (needsRepaint) repaint();
 }
 
 LuaTuningAudioProcessorEditor::LayoutMetrics LuaTuningAudioProcessorEditor::computeMetrics() const noexcept {
@@ -855,6 +953,9 @@ void LuaTuningAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void LuaTuningAudioProcessorEditor::mouseUp(const juce::MouseEvent&) {
+    if (draggingNoteId_ >= 0) {
+        triggerReRenderNow();
+    }
     draggingNoteId_ = -1;
     draggingMinimap_ = false;
 }
@@ -870,6 +971,7 @@ void LuaTuningAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) 
                     ctrl->setNoteTargetMidi(src, hit, n.targetMidi);
                 }
             }
+            triggerReRenderNow();
             break;
         }
     }
@@ -915,8 +1017,8 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
         statusText = "VST3 INSERT";
         statusCol = juce::Colour(0xfff97316);
     } else if (noteCount > 0) {
-        statusText = "ARA 2 LIVE | " + juce::String(noteCount) + " notes";
-        statusCol = juce::Colour(0xffa78bfa);
+        statusText = (isPlaying_ ? "ARA 2 PLAY | " : "ARA 2 LIVE | ") + juce::String(noteCount) + " notes";
+        statusCol = isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xffa78bfa);
     } else if (araSampleAccessOk_) {
         statusText = "ARA 2 | READY";
         statusCol = juce::Colour(0xff38bdf8);
@@ -1085,9 +1187,9 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
                         amp = p0.rms + (p1.rms - p0.rms) * frac;
                         if (p0.voiced && p1.voiced) {
                             const float localMidi = p0.midiPitch + (p1.midiPitch - p0.midiPitch) * frac;
-                            dev = std::clamp(localMidi - n.originalMidi, -0.95f, 0.95f);
+                            dev = std::clamp(localMidi - n.originalMidi, -0.85f, 0.85f);
                         } else if (p0.voiced) {
-                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.95f, 0.95f);
+                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.85f, 0.85f);
                         }
                     }
 
@@ -1176,10 +1278,10 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
                 }
             }
             if (!pitchLine.isEmpty()) {
-                g.setColour(juce::Colour(0x30ffffff));
-                g.strokePath(pitchLine, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.setColour(juce::Colour(0xf8ffffff));
-                g.strokePath(pitchLine, juce::PathStrokeType(1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(juce::Colour(0x48000000));
+                g.strokePath(pitchLine, juce::PathStrokeType(3.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(juce::Colour(0xfaffffff));
+                g.strokePath(pitchLine, juce::PathStrokeType(1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
         }
     } else {
@@ -1240,6 +1342,25 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
         g.fillRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f);
         g.setColour(juce::Colour(0xf0e8e6ec));
         g.drawRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f, 1.8f);
+
+        if (playheadSec_ > 0.0 || isPlaying_) {
+            const float pmx = std::clamp(static_cast<float>(playheadSec_ / cachedData_.durationSec) * mmW, 0.0f, mmW);
+            g.setColour(isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xd9ffffff));
+            g.fillRect(pmx - 0.75f, static_cast<float>(m.minimapY + 1), 1.5f, static_cast<float>(m.minimapH - 2));
+        }
+    }
+
+    if ((playheadSec_ > 0.0 || isPlaying_) && cachedData_.durationSec > 0.05) {
+        const float phx = timeToX(playheadSec_, m);
+        if (phx >= static_cast<float>(m.gridX) && phx <= static_cast<float>(m.gridX + m.gridW)) {
+            g.setColour(isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xf0ffffff));
+            g.drawVerticalLine(static_cast<int>(phx), static_cast<float>(m.topBarH + 14), static_cast<float>(m.gridY + m.gridH));
+            juce::Path head;
+            head.addTriangle(phx - 5.0f, static_cast<float>(m.gridY - 11),
+                             phx + 5.0f, static_cast<float>(m.gridY - 11),
+                             phx, static_cast<float>(m.gridY - 2));
+            g.fillPath(head);
+        }
     }
 
     const int ix = w - m.inspectorW;
@@ -1331,16 +1452,59 @@ void LuaTuningAudioProcessorEditor::resized() {
 
   const araControllerH = `#pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 #include "AudioEngine/PitchDetector.h"
+#include "AudioEngine/PSOLAShifter.h"
 
 struct AnalyzedSourceData {
     std::vector<luatuning::dsp::VocalNoteEvent> notes;
     std::vector<float> waveformPeaks;
     double durationSec = 0.0;
     double sampleRate = 44100.0;
+};
+
+struct RenderSnapshot {
+    std::shared_ptr<const std::vector<float>> drySamples;
+    std::shared_ptr<const std::vector<float>> tunedSamples;
+    double sampleRate = 44100.0;
+    int numSamples = 0;
+};
+
+class LuaTuningARADocumentController;
+
+class LuaTuningARAPlaybackRenderer : public juce::ARAPlaybackRenderer {
+public:
+    LuaTuningARAPlaybackRenderer(ARA::PlugIn::DocumentController* documentController,
+                                 LuaTuningARADocumentController* ownerController);
+    ~LuaTuningARAPlaybackRenderer() override = default;
+
+    void prepareToPlay(double sampleRate,
+                       int maximumSamplesPerBlock,
+                       int numChannels,
+                       juce::AudioProcessor::ProcessingPrecision precision,
+                       AlwaysNonRealtime alwaysNonRealtime) override;
+
+    void releaseResources() override;
+
+    bool processBlock(juce::AudioBuffer<float>& buffer,
+                      juce::AudioProcessor::Realtime realtime,
+                      const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept override;
+
+    void setBypass(bool bypass) noexcept { bypass_.store(bypass, std::memory_order_relaxed); }
+
+    double getLivePlayheadSec() const noexcept { return livePlayheadSec_.load(std::memory_order_relaxed); }
+    bool getLiveIsPlaying() const noexcept { return liveIsPlaying_.load(std::memory_order_relaxed); }
+
+private:
+    LuaTuningARADocumentController* owner_ = nullptr;
+    double currentSampleRate_ = 44100.0;
+    std::atomic<bool> bypass_ { false };
+    std::atomic<double> livePlayheadSec_ { 0.0 };
+    std::atomic<bool> liveIsPlaying_ { false };
 };
 
 class LuaTuningARADocumentController : public juce::ARADocumentControllerSpecialisation {
@@ -1360,12 +1524,46 @@ public:
     void applyAutoCorrection(const juce::ARAAudioSource* src, float correctionAmount01);
     void resetNotes(const juce::ARAAudioSource* src);
 
+    void reRenderSource(const juce::ARAAudioSource* src,
+                        float globalPitchShiftSt,
+                        float globalFormantShiftSt,
+                        bool formantLock);
+
+    bool tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
+                               const float*& outDryPtr,
+                               const float*& outTunedPtr,
+                               int& outNumSamples,
+                               double& outSampleRate,
+                               bool bypass) const noexcept;
+
+    void collectGarbageSnapshots();
+
+    double getLastPlaybackTimeSec() const noexcept { return lastPlayheadSec_.load(std::memory_order_relaxed); }
+    bool getLastIsPlaying() const noexcept { return lastIsPlaying_.load(std::memory_order_relaxed); }
+    void updatePlaybackState(double sec, bool playing) noexcept {
+        lastPlayheadSec_.store(sec, std::memory_order_relaxed);
+        lastIsPlaying_.store(playing, std::memory_order_relaxed);
+    }
+
 protected:
     juce::ARAPlaybackRenderer* doCreatePlaybackRenderer() noexcept override;
 
 private:
-    std::unordered_map<const juce::ARAAudioSource*, AnalyzedSourceData> analysisCache_;
+    struct SourceEntry {
+        AnalyzedSourceData uiData;
+        std::shared_ptr<const std::vector<float>> drySamples;
+    };
+
+    std::unordered_map<const juce::ARAAudioSource*, SourceEntry> analysisCache_;
     mutable std::mutex cacheMutex_;
+
+    std::unordered_map<const juce::ARAAudioSource*, RenderSnapshot> renderSnapshots_;
+    mutable juce::SpinLock snapshotLock_;
+    std::vector<std::shared_ptr<const std::vector<float>>> retiredBuffers_;
+    std::mutex retiredMutex_;
+
+    std::atomic<double> lastPlayheadSec_ { 0.0 };
+    std::atomic<bool> lastIsPlaying_ { false };
 };
 `;
 
@@ -1373,6 +1571,131 @@ private:
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
 #include <cmath>
+
+LuaTuningARAPlaybackRenderer::LuaTuningARAPlaybackRenderer(ARA::PlugIn::DocumentController* documentController,
+                                                           LuaTuningARADocumentController* ownerController)
+    : juce::ARAPlaybackRenderer(documentController),
+      owner_(ownerController) {}
+
+void LuaTuningARAPlaybackRenderer::prepareToPlay(double sampleRate,
+                                                 int,
+                                                 int,
+                                                 juce::AudioProcessor::ProcessingPrecision,
+                                                 AlwaysNonRealtime) {
+    currentSampleRate_ = (sampleRate > 0.0) ? sampleRate : 44100.0;
+}
+
+void LuaTuningARAPlaybackRenderer::releaseResources() {
+    liveIsPlaying_.store(false, std::memory_order_relaxed);
+}
+
+bool LuaTuningARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
+                                                juce::AudioProcessor::Realtime,
+                                                const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept {
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
+    buffer.clear();
+
+    if (numSamples <= 0 || numChannels <= 0) return true;
+
+    const auto timeInSamplesOpt = positionInfo.getTimeInSamples();
+    const bool isPlaying = positionInfo.getIsPlaying();
+    liveIsPlaying_.store(isPlaying, std::memory_order_relaxed);
+
+    if (!timeInSamplesOpt.hasValue()) return true;
+
+    const juce::int64 blockStartSample = *timeInSamplesOpt;
+    const juce::int64 blockEndSample = blockStartSample + numSamples;
+    const double blockStartSec = static_cast<double>(blockStartSample) / currentSampleRate_;
+    const double blockEndSec = static_cast<double>(blockEndSample) / currentSampleRate_;
+
+    const bool bypass = bypass_.load(std::memory_order_relaxed);
+    const auto& regions = getPlaybackRegions();
+    if (regions.empty()) {
+        livePlayheadSec_.store(blockStartSec, std::memory_order_relaxed);
+        if (owner_ != nullptr) owner_->updatePlaybackState(blockStartSec, isPlaying);
+        return true;
+    }
+
+    bool updatedPlayhead = false;
+    for (auto* region : regions) {
+        if (region == nullptr) continue;
+
+        const auto timeRange = region->getTimeRange();
+        const double regStartPlayback = timeRange.getStart();
+        const double regEndPlayback = timeRange.getEnd();
+
+        if (!updatedPlayhead && blockStartSec >= regStartPlayback - 0.05 && blockStartSec <= regEndPlayback + 0.05) {
+            const double relSec = std::max(0.0, blockStartSec - regStartPlayback);
+            livePlayheadSec_.store(relSec, std::memory_order_relaxed);
+            if (owner_ != nullptr) owner_->updatePlaybackState(relSec, isPlaying);
+            updatedPlayhead = true;
+        }
+
+        if (blockEndSec <= regStartPlayback || blockStartSec >= regEndPlayback) continue;
+
+        auto* mod = region->getAudioModification();
+        if (mod == nullptr) continue;
+        auto* src = static_cast<juce::ARAAudioSource*>(mod->getAudioSource());
+        if (src == nullptr || owner_ == nullptr) continue;
+
+        const float* dryPtr = nullptr;
+        const float* tunedPtr = nullptr;
+        int cachedLen = 0;
+        double srcRate = currentSampleRate_;
+        const bool hasSnap = owner_->tryCopyRenderSnapshot(src, dryPtr, tunedPtr, cachedLen, srcRate, bypass);
+        const double modOffsetSec = region->getStartInAudioModificationTime();
+
+        if (!hasSnap || cachedLen <= 1) {
+            if (src->isSampleAccessEnabled()) {
+                juce::ARAAudioSourceReader dryReader(src);
+                if (dryReader.isValid()) {
+                    const double startModSec = modOffsetSec + std::max(0.0, blockStartSec - regStartPlayback);
+                    const juce::int64 readStart = static_cast<juce::int64>(std::max(0.0, startModSec * dryReader.sampleRate));
+                    const int dstOffset = static_cast<int>(std::max(0.0, (regStartPlayback - blockStartSec) * currentSampleRate_));
+                    const int count = std::min(numSamples - dstOffset,
+                                               static_cast<int>(std::max(0.0, (regEndPlayback - std::max(blockStartSec, regStartPlayback)) * currentSampleRate_)));
+                    if (count > 0 && readStart < dryReader.lengthInSamples) {
+                        dryReader.read(&buffer, dstOffset, count, readStart, true, numChannels > 1);
+                    }
+                }
+            }
+            continue;
+        }
+
+        const float* readPtr = (bypass || tunedPtr == nullptr) ? dryPtr : tunedPtr;
+        if (readPtr == nullptr) continue;
+
+        const double rateRatio = srcRate / currentSampleRate_;
+
+        for (int i = 0; i < numSamples; ++i) {
+            const double tHost = blockStartSec + static_cast<double>(i) / currentSampleRate_;
+            if (tHost < regStartPlayback || tHost >= regEndPlayback) continue;
+
+            const double tMod = modOffsetSec + (tHost - regStartPlayback);
+            const double srcPos = tMod * srcRate;
+            if (srcPos < 0.0 || srcPos >= static_cast<double>(cachedLen - 1)) continue;
+
+            const int idx = static_cast<int>(srcPos);
+            const float frac = static_cast<float>(srcPos - static_cast<double>(idx));
+            const float s = (std::abs(rateRatio - 1.0) < 1e-5)
+                                ? readPtr[idx]
+                                : (readPtr[idx] + (readPtr[idx + 1] - readPtr[idx]) * frac);
+
+            for (int ch = 0; ch < numChannels; ++ch) {
+                buffer.addSample(ch, i, s);
+            }
+        }
+    }
+
+    if (!updatedPlayhead && !regions.empty() && regions.front() != nullptr) {
+        const double relSec = std::max(0.0, blockStartSec - regions.front()->getTimeRange().getStart());
+        livePlayheadSec_.store(relSec, std::memory_order_relaxed);
+        if (owner_ != nullptr) owner_->updatePlaybackState(relSec, isPlaying);
+    }
+
+    return true;
+}
 
 void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSource* audioSource) {
     if (audioSource == nullptr) return;
@@ -1397,6 +1720,7 @@ void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSo
     if (!reader.read(&mono, 0, numSamples, 0, true, false)) return;
 
     const float* data = mono.getReadPointer(0);
+    auto dryVec = std::make_shared<std::vector<float>>(data, data + numSamples);
 
     constexpr int kNumPeaks = 600;
     std::vector<float> peaks(kNumPeaks, 0.0f);
@@ -1418,35 +1742,48 @@ void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSo
     luatuning::dsp::PitchDetector detector(sr, 1536, 256);
     auto notes = detector.segmentBuffer({ data, static_cast<size_t>(numSamples) });
 
-    AnalyzedSourceData out;
-    out.notes = std::move(notes);
-    out.waveformPeaks = std::move(peaks);
-    out.durationSec = static_cast<double>(numSamples) / sr;
-    out.sampleRate = sr;
+    SourceEntry entry;
+    entry.uiData.notes = std::move(notes);
+    entry.uiData.waveformPeaks = std::move(peaks);
+    entry.uiData.durationSec = static_cast<double>(numSamples) / sr;
+    entry.uiData.sampleRate = sr;
+    entry.drySamples = dryVec;
 
-    std::scoped_lock lock(cacheMutex_);
-    analysisCache_[audioSource] = std::move(out);
+    {
+        std::scoped_lock lock(cacheMutex_);
+        analysisCache_[audioSource] = std::move(entry);
+    }
+
+    RenderSnapshot snap;
+    snap.drySamples = dryVec;
+    snap.tunedSamples = dryVec;
+    snap.sampleRate = sr;
+    snap.numSamples = numSamples;
+    {
+        const juce::SpinLock::ScopedLockType sl(snapshotLock_);
+        renderSnapshots_[audioSource] = std::move(snap);
+    }
 }
 
 const std::vector<luatuning::dsp::VocalNoteEvent>*
 LuaTuningARADocumentController::getNotesForSource(const juce::ARAAudioSource* src) const {
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
-    return (it != analysisCache_.end()) ? &it->second.notes : nullptr;
+    return (it != analysisCache_.end()) ? &it->second.uiData.notes : nullptr;
 }
 
 AnalyzedSourceData LuaTuningARADocumentController::copyAnalyzedSource(const juce::ARAAudioSource* src) const {
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
     if (it == analysisCache_.end()) return {};
-    return it->second;
+    return it->second.uiData;
 }
 
 void LuaTuningARADocumentController::setNoteTargetMidi(const juce::ARAAudioSource* src, int noteId, float targetMidi) {
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
     if (it == analysisCache_.end()) return;
-    for (auto& n : it->second.notes) {
+    for (auto& n : it->second.uiData.notes) {
         if (n.id == noteId) {
             n.targetMidi = std::clamp(targetMidi, 36.0f, 88.0f);
             break;
@@ -1459,7 +1796,7 @@ void LuaTuningARADocumentController::applyAutoCorrection(const juce::ARAAudioSou
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
     if (it == analysisCache_.end()) return;
-    for (auto& n : it->second.notes) {
+    for (auto& n : it->second.uiData.notes) {
         if (n.isUnvoiced) continue;
         const float snapped = std::round(n.originalMidi);
         n.targetMidi = n.originalMidi + (snapped - n.originalMidi) * amt;
@@ -1470,8 +1807,90 @@ void LuaTuningARADocumentController::resetNotes(const juce::ARAAudioSource* src)
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
     if (it == analysisCache_.end()) return;
-    for (auto& n : it->second.notes) {
+    for (auto& n : it->second.uiData.notes) {
         n.targetMidi = n.originalMidi;
+    }
+}
+
+void LuaTuningARADocumentController::reRenderSource(const juce::ARAAudioSource* src,
+                                                    float globalPitchShiftSt,
+                                                    float globalFormantShiftSt,
+                                                    bool formantLock) {
+    if (src == nullptr) return;
+    std::shared_ptr<const std::vector<float>> dry;
+    std::vector<luatuning::dsp::VocalNoteEvent> notesCopy;
+    double sr = 44100.0;
+    {
+        std::scoped_lock lock(cacheMutex_);
+        auto it = analysisCache_.find(src);
+        if (it == analysisCache_.end() || !it->second.drySamples || it->second.drySamples->empty()) return;
+        dry = it->second.drySamples;
+        notesCopy = it->second.uiData.notes;
+        sr = it->second.uiData.sampleRate;
+    }
+
+    const int nSamples = static_cast<int>(dry->size());
+    auto rendered = std::make_shared<std::vector<float>>(static_cast<size_t>(nSamples), 0.0f);
+
+    luatuning::dsp::PSOLAShifter shifter;
+    shifter.prepare(sr, 512);
+    shifter.renderRegion(dry->data(),
+                         rendered->data(),
+                         nSamples,
+                         0.0,
+                         notesCopy,
+                         formantLock,
+                         false,
+                         globalPitchShiftSt,
+                         globalFormantShiftSt);
+
+    std::shared_ptr<const std::vector<float>> oldTuned;
+    {
+        const juce::SpinLock::ScopedLockType sl(snapshotLock_);
+        auto& snap = renderSnapshots_[src];
+        oldTuned = snap.tunedSamples;
+        snap.drySamples = dry;
+        snap.tunedSamples = rendered;
+        snap.sampleRate = sr;
+        snap.numSamples = nSamples;
+    }
+
+    if (oldTuned && oldTuned != dry) {
+        std::scoped_lock rlock(retiredMutex_);
+        retiredBuffers_.push_back(std::move(oldTuned));
+    }
+}
+
+bool LuaTuningARADocumentController::tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
+                                                           const float*& outDryPtr,
+                                                           const float*& outTunedPtr,
+                                                           int& outNumSamples,
+                                                           double& outSampleRate,
+                                                           bool bypass) const noexcept {
+    const juce::SpinLock::ScopedTryLockType sl(snapshotLock_);
+    if (!sl.isLocked()) return false;
+    auto it = renderSnapshots_.find(src);
+    if (it == renderSnapshots_.end()) return false;
+    const auto& snap = it->second;
+    if (!snap.drySamples || snap.numSamples <= 0) return false;
+    outDryPtr = snap.drySamples->data();
+    outTunedPtr = bypass ? outDryPtr : (snap.tunedSamples ? snap.tunedSamples->data() : outDryPtr);
+    outNumSamples = snap.numSamples;
+    outSampleRate = snap.sampleRate;
+    return true;
+}
+
+void LuaTuningARADocumentController::collectGarbageSnapshots() {
+    std::vector<std::shared_ptr<const std::vector<float>>> toFree;
+    {
+        std::scoped_lock rlock(retiredMutex_);
+        if (retiredBuffers_.size() <= 4) return;
+        const size_t dropCount = retiredBuffers_.size() - 4;
+        for (size_t i = 0; i < dropCount; ++i) {
+            toFree.push_back(std::move(retiredBuffers_[i]));
+        }
+        retiredBuffers_.erase(retiredBuffers_.begin(),
+                              retiredBuffers_.begin() + static_cast<std::ptrdiff_t>(dropCount));
     }
 }
 
@@ -1486,7 +1905,7 @@ bool LuaTuningARADocumentController::doStoreObjectsToStream(juce::ARAOutputStrea
 }
 
 juce::ARAPlaybackRenderer* LuaTuningARADocumentController::doCreatePlaybackRenderer() noexcept {
-    return new juce::ARAPlaybackRenderer(getDocumentController());
+    return new LuaTuningARAPlaybackRenderer(getDocumentController(), this);
 }
 
 const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory() {
@@ -1830,14 +2249,18 @@ std::vector<VocalNoteEvent> PitchDetector::segmentBuffer(std::span<const float> 
         std::vector<float> voicedPitches;
         slice.reserve(static_cast<size_t>(segEnd - segStart));
 
+        float sumRms = 0.0f;
         for (int k = segStart; k < segEnd; ++k) {
-            slice.push_back(frames[static_cast<size_t>(k)]);
-            if (frames[static_cast<size_t>(k)].voiced) {
-                voicedPitches.push_back(frames[static_cast<size_t>(k)].midiPitch);
+            const auto& f = frames[static_cast<size_t>(k)];
+            slice.push_back(f);
+            if (f.voiced) {
+                voicedPitches.push_back(f.midiPitch);
+                sumRms += f.rms;
             }
         }
+        const float meanRms = voicedPitches.empty() ? 0.0f : (sumRms / static_cast<float>(voicedPitches.size()));
 
-        if (dur >= 0.06 && voicedPitches.size() >= 6) {
+        if (dur >= 0.072 && voicedPitches.size() >= 7 && meanRms >= 0.085f) {
             std::sort(voicedPitches.begin(), voicedPitches.end());
             const size_t trim = static_cast<size_t>(static_cast<float>(voicedPitches.size()) * 0.16f);
             const size_t endIdx = std::max(trim + 1, voicedPitches.size() - trim);
