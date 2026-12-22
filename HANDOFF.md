@@ -1,7 +1,7 @@
 # LửaTuning — Project Handoff Guide (Continue from GitHub)
 
 - **Product Name:** LửaTuning (Next-gen Vocal Pitch Editor, AI Tuning & Cubase ARA 2 Plugin)
-- **Current Version: `v1.3.2`**
+- **Current Version: `v1.4.0`**
 - **Last Updated: `2026-12-22`**
 - **Primary Language:** Vietnamese UI with standard pro-audio English terms (`Pitch`, `Formant`, `Vibrato`, `Drift`, `Sibilance`, `Cents`, `Scale`, `ARA 2`, `VST3`).
 
@@ -21,7 +21,7 @@
 
 ### Web Studio (React 19 + Vite 8 + Tailwind v4 + Express + TypeScript)
 - `server.ts` — Full-stack Express server mounting Vite dev middleware and exposing **`POST /api/ai-tune`** using `@google/genai` (`ai.interactions.create`, model `gemini-helium`, structured JSON `response_format`, server-only `GEMINI_API_KEY`).
-- `VERSION` & `src/config/version.json` & `src/config/version.ts` — Single source of truth for semantic version (`v1.3.1`) + persisted export build counter (`localStorage`) so every exported **WAV**, **MIDI**, and **VST3 ZIP** auto-increments (`LuaTuning-v1.3.1-b001-...`).
+- `VERSION` & `src/config/version.json` & `src/config/version.ts` — Single source of truth for semantic version (`v1.4.0`) + persisted export build counter (`localStorage`) so every exported **WAV**, **MIDI**, and **VST3 ZIP** auto-increments (`LuaTuning-v1.4.0-b001-...`).
 - `src/types/vocal.ts` — Core types (`VocalNote`, `PitchPoint`, `ScaleConfig`, `MainVoiceSettings`, `CycleRange`, `TimeDisplayMode`, `GridDivision`, `DoubleClickSnapMode`, `HarmonyInterval`, `HarmonyVoice`, `HarmonySettings`, `EditorTool`, `AITuningResult`).
 - `src/audio/midiParser.ts` — Standard MIDI file parser & exporter (`parseMidiFile()`, `findReferenceMidiForNote()`, `encodeNotesToMidiBlob()`) for MIDI reference melody snapping and vocal-to-MIDI export.
 - `src/audio/musicTheory.ts` — Scales, ranked Krumhansl + in-scale coverage detector (`detectTopScales()`), `midiToVoviousColor()` pitch-spectrum mapper, configurable `refA4`, `computeMacroTargetNotes()`, diatonic harmony generator (`computeHarmonyMidi()`), and default harmony presets (`createDefaultHarmonyVoices()`).
@@ -41,8 +41,8 @@
 ### Native Cubase VST3 + ARA 2 Project (`/vst3-ara2/`)
 - `vst3-ara2/CMakeLists.txt` — JUCE 8.0.4 + Celemony `ARA_SDK` `releases/2.2.0` CMake config (`PRODUCT_NAME "LuaTuning"`, `IS_ARA_EFFECT TRUE`, `ARA_ANALYSIS_TYPES kARAContentTypeNotes`, MSVC `/utf-8`).
 - `vst3-ara2/Source/PluginProcessor.h/.cpp` — `AudioProcessor` + `AudioProcessorARAExtension` with **`AudioProcessorValueTreeState` (APVTS)** parameters (`pitch_shift`, `formant_shift`, `correction`, `drift_smooth`, `transition_ms`, `vibrato_keep`, `formant_lock`, `bypass`), lock-free audio thread reads, and XML state persistence (`getStateInformation` / `setStateInformation`).
-- `vst3-ara2/Source/PluginEditor.h/.cpp` — Vovious-matched native JUCE 8 `Graphics` window with **interactive `juce::Slider` / `juce::ToggleButton` APVTS attachments** (`Pitch Shift`, `Formant Shift`, `Correction`, `Drift Smooth`, `Transition`, `Vibrato Keep`, `Formant Lock`, `Bypass`), bottom minimap, and ARA 2 status.
-- `vst3-ara2/Source/ARADocumentController.h/.cpp` — Zero-copy `ARAAudioSourceReader`, `.cpr` stream persistence hooks, and `createARAFactory()`.
+- `vst3-ara2/Source/PluginEditor.h/.cpp` — Responsive Vovious-matched native JUCE 8 editor (`setResizeLimits(720, 340, ...)`, adaptive `computeMetrics()` fitting Cubase's Lower Zone with zero overlap): real ghost waveform + YIN note blobs colored by `midiToVoviousColour()`, white pitch contour trace, toolbar buttons (`Auto`, `Reset`, `Blobs`, `Curve`, `Labels`), interactive vertical drag/double-click snap/minimap jump/wheel scroll/`Ctrl+Wheel` zoom, and APVTS `juce::Slider` / `juce::ToggleButton` attachments.
+- `vst3-ara2/Source/ARADocumentController.h/.cpp` — Zero-copy `ARAAudioSourceReader` (`isSampleAccessEnabled()` + `reader.isValid()` + 45s cap), 600-bucket normalized `waveformPeaks`, high-res `PitchDetector(sr, 1536, 256)`, mutex-protected note edit helpers (`copyAnalyzedSource`, `setNoteTargetMidi`, `applyAutoCorrection`, `resetNotes`), `.cpr` stream hooks, and `createARAFactory()`.
 - `vst3-ara2/Source/AudioEngine/PitchDetector.h/.cpp` — Native C++20 YIN hybrid F0 & sibilance analyzer.
 - `vst3-ara2/Source/AudioEngine/PSOLAShifter.h/.cpp` — Native C++20 Dual-Path TD-PSOLA + Formant Tilt shifter supporting both per-note ARA edits and real-time global pitch/formant shifts in Insert mode.
 - `vst3-ara2/Source/AudioEngine/VocalPresetConfig.h` — Auto-synced plugin version, key/scale, BPM, and default macro parameters.
@@ -66,6 +66,7 @@
 ---
 
 ## 4. Changelog Summary (Recent)
+- **`v1.4.0`** — Replaced the native VST3/ARA 2 placeholder blobs in `PluginEditor.cpp` with **real Cubase vocal waveform & YIN-detected note rendering** via `ARADocumentController` (600-bucket peaks, Vovious color stops, white pitch contour, `Auto`/`Reset`/`Blobs`/`Curve`/`Labels` toolbar, interactive drag/double-click snap/minimap/zoom/scroll) and rebuilt the right APVTS inspector with **responsive layout** so nothing clips or overlaps inside Cubase Pro's short Lower Zone (synced to `src/data/vstTemplates.ts`).
 - **`v1.3.1`** — Fixed Windows VST3 build error `C2039: 'ARAAudioSourceReader': is not a member of 'juce'` by adding `#include <juce_audio_formats/juce_audio_formats.h>` and `reader.isValid()` guard in `vst3-ara2/Source/ARADocumentController.cpp` (and synced to `src/data/vstTemplates.ts`).
 - **`v1.3.0`** — Added **Harmony & Voice Doubling** stereo engine (diatonic 3rd/5th/Octave/Doubler with Haas spread, detune, pan, formant offset, live piano-roll guide ribbons, and WAV mix export); implemented **interactive JUCE 8 APVTS controls & XML state persistence** inside `vst3-ara2/` (synced with `vstTemplates.ts`); aligned `CubaseAraView.tsx` platform text with Windows (x64) workflow.
 - **`v1.2.2`** — Added MIDI reference melody snapping (`midiParser.ts`, `AutoPitchDialog.tsx`), A/B comparison snapshots, vocal-to-MIDI export, and beat mixing in WAV export.
@@ -76,6 +77,6 @@
 ## 5. Recommended Next Milestones (Tiếp tục phát triển từ đây)
 
 1. **True Spectral Envelope / LPC Formant Warping (Web & C++20):** Upgrade the 1-pole formant tilt in `psolaEngine.ts` and `vst3-ara2/Source/AudioEngine/PSOLAShifter.cpp` to a true STFT/cepstral envelope lifter for studio-grade >±5 semitone shifts.
-2. **Real ARA 2 Region Note Binding in `PluginEditor.cpp`:** Render live detected `VocalNoteEvent` blobs from `LuaTuningARADocumentController` inside the native Cubase window and allow click-dragging notes in C++20.
+2. **Custom `ARAPlaybackRenderer` DSP Hookup (Real-time Cubase Playback):** Currently `doCreatePlaybackRenderer()` returns JUCE's default pass-through `ARAPlaybackRenderer`, and `processBlock()` applies APVTS global shifts in Insert mode. Subclass `juce::ARAPlaybackRenderer` to feed edited `targetMidi` notes from `ARADocumentController` into `PSOLAShifter` during Cubase ARA playback and mirror the Web Studio's Harmony/Doubler controls in C++.
 3. **Separate Harmony Stem Export & Per-Note Harmony Locking:** Allow exporting individual harmony stems (Lead / Be 1 / Be 2 / Octave) as a `.zip` or multi-track WAV pack and muting harmony on specific notes.
 4. **Code-Signing & Release Installer:** Extend `.github/workflows/build-vst3.yml` to publish GitHub Releases with Inno Setup (Windows).
