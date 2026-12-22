@@ -253,14 +253,17 @@ void VoxeraARADocumentController::setNoteTargetMidi(const juce::ARAAudioSource* 
     }
 }
 
-void VoxeraARADocumentController::applyAutoCorrection(const juce::ARAAudioSource* src, float correctionAmount01) {
+void VoxeraARADocumentController::applyAutoCorrection(const juce::ARAAudioSource* src,
+                                                      float correctionAmount01,
+                                                      int keyRoot,
+                                                      int scaleMode) {
     const float amt = std::clamp(correctionAmount01, 0.0f, 1.0f);
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
     if (it == analysisCache_.end()) return;
     for (auto& n : it->second.uiData.notes) {
         if (n.isUnvoiced) continue;
-        const float snapped = std::round(n.originalMidi);
+        const float snapped = snapMidiToScale(n.originalMidi, keyRoot, scaleMode);
         n.targetMidi = n.originalMidi + (snapped - n.originalMidi) * amt;
     }
 }
@@ -272,6 +275,14 @@ void VoxeraARADocumentController::resetNotes(const juce::ARAAudioSource* src) {
     for (auto& n : it->second.uiData.notes) {
         n.targetMidi = n.originalMidi;
     }
+}
+
+void VoxeraARADocumentController::replaceNotes(const juce::ARAAudioSource* src,
+                                               const std::vector<voxera::dsp::VocalNoteEvent>& notes) {
+    std::scoped_lock lock(cacheMutex_);
+    auto it = analysisCache_.find(src);
+    if (it == analysisCache_.end()) return;
+    it->second.uiData.notes = notes;
 }
 
 void VoxeraARADocumentController::reRenderSource(const juce::ARAAudioSource* src,

@@ -61,6 +61,17 @@ juce::String midiToNoteLabel(float midi) {
     return juce::String(kNotes[pc]) + juce::String(oct);
 }
 
+juce::String keyRootName(int root) {
+    static const char* kNotes[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    return kNotes[((root % 12) + 12) % 12];
+}
+
+juce::String scaleShortName(int mode) {
+    if (mode == 1) return "Maj";
+    if (mode == 2) return "Min";
+    return "Chr";
+}
+
 juce::String midiToLabelWithCents(float midi) {
     const int cents = static_cast<int>(std::round((midi - std::round(midi)) * 100.0f));
     juce::String s = midiToNoteLabel(midi);
@@ -79,6 +90,14 @@ VoviousLookAndFeel::VoviousLookAndFeel() {
     setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xfff4f4f5));
     setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff232326));
     setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xff3c3c42));
+    setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff252529));
+    setColour(juce::ComboBox::textColourId, juce::Colour(0xfff4f4f5));
+    setColour(juce::ComboBox::outlineColourId, juce::Colour(0xff3f3f46));
+    setColour(juce::ComboBox::arrowColourId, juce::Colour(0xffa1a1aa));
+    setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xff252529));
+    setColour(juce::PopupMenu::textColourId, juce::Colour(0xffe4e4e7));
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xff6d28d9));
+    setColour(juce::PopupMenu::highlightedTextColourId, juce::Colour(0xffffffff));
 }
 
 void VoviousLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
@@ -93,7 +112,7 @@ void VoviousLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w
     g.setColour(juce::Colour(0xff1b1b1e));
     g.fillRoundedRectangle(rx, cy - trackH * 0.5f, rw, trackH, 2.0f);
 
-    // Active violet fill (center-bipolar for Pitch/Formant shift sliders!)
+    // Active violet fill (center-bipolar for Pitch/Formant shift sliders)
     const bool isBipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0;
     const float zeroX = isBipolar ? static_cast<float>(slider.getPositionOfValue(0.0)) : rx;
     const float fillStart = std::min(zeroX, sliderPos);
@@ -120,12 +139,15 @@ void VoviousLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b
                                               bool isHighlighted, bool isDown) {
     auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
     const bool on = button.getToggleState();
+    const bool enabled = button.isEnabled();
 
-    juce::Colour bg = on ? juce::Colour(0xff6d28d9)
-                         : (isDown ? juce::Colour(0xff1e1e22)
-                                   : (isHighlighted ? juce::Colour(0xff38383f) : juce::Colour(0xff2a2a2f)));
-    juce::Colour border = on ? juce::Colour(0xffa78bfa)
-                             : (isHighlighted ? juce::Colour(0xff52525b) : juce::Colour(0xff3f3f46));
+    juce::Colour bg = !enabled ? juce::Colour(0xff232327)
+                               : (on ? juce::Colour(0xff6d28d9)
+                                     : (isDown ? juce::Colour(0xff1e1e22)
+                                               : (isHighlighted ? juce::Colour(0xff38383f) : juce::Colour(0xff2a2a2f))));
+    juce::Colour border = !enabled ? juce::Colour(0xff303036)
+                                   : (on ? juce::Colour(0xffa78bfa)
+                                         : (isHighlighted ? juce::Colour(0xff52525b) : juce::Colour(0xff3f3f46)));
 
     g.setColour(bg);
     g.fillRoundedRectangle(bounds, 4.0f);
@@ -142,7 +164,6 @@ void VoviousLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton&
     const float by = (bounds.getHeight() - boxH) * 0.5f;
     const juce::Rectangle<float> track(2.0f, by, boxW, boxH);
 
-    // Sleek pill switch matching Vovious web toggles
     g.setColour(on ? juce::Colour(0xff7c3aed) : juce::Colour(0xff232327));
     g.fillRoundedRectangle(track, boxH * 0.5f);
     g.setColour(on ? juce::Colour(0xffa78bfa)
@@ -163,8 +184,58 @@ void VoviousLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton&
                juce::Justification::centredLeft, true);
 }
 
+void VoviousLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown,
+                                      int, int, int, int, juce::ComboBox& box) {
+    const auto bounds = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(0.5f);
+    g.setColour(isButtonDown ? juce::Colour(0xff1e1e22)
+                             : (box.isMouseOver() ? juce::Colour(0xff34343b) : juce::Colour(0xff26262b)));
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(box.isMouseOver() ? juce::Colour(0xff71717a) : juce::Colour(0xff3f3f46));
+    g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+
+    // Subtle chevron arrow
+    const float cx = static_cast<float>(width) - 10.0f;
+    const float cy = static_cast<float>(height) * 0.5f;
+    juce::Path arrow;
+    arrow.startNewSubPath(cx - 3.2f, cy - 1.6f);
+    arrow.lineTo(cx, cy + 1.8f);
+    arrow.lineTo(cx + 3.2f, cy - 1.6f);
+    g.setColour(juce::Colour(0xffc4c4cc));
+    g.strokePath(arrow, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+void VoviousLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int height) {
+    g.fillAll(juce::Colour(0xff242429));
+    g.setColour(juce::Colour(0xff45454f));
+    g.drawRect(0, 0, width, height, 1);
+}
+
+void VoviousLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
+                                           bool isSeparator, bool isActive, bool isHighlighted,
+                                           bool isTicked, bool,
+                                           const juce::String& text, const juce::String&,
+                                           const juce::Drawable*, const juce::Colour*) {
+    if (isSeparator) {
+        g.setColour(juce::Colour(0xff38383f));
+        g.fillRect(area.getX() + 6, area.getCentreY(), area.getWidth() - 12, 1);
+        return;
+    }
+    if (isHighlighted && isActive) {
+        g.setColour(juce::Colour(0xff6d28d9));
+        g.fillRoundedRectangle(area.reduced(2, 1).toFloat(), 3.0f);
+    }
+    g.setColour(isHighlighted ? juce::Colour(0xffffffff)
+                              : (isTicked ? juce::Colour(0xffc4b5fd) : juce::Colour(0xffe4e4e7)));
+    g.setFont(juce::FontOptions(11.0f, isTicked ? juce::Font::bold : juce::Font::plain));
+    g.drawText(text, area.reduced(10, 0), juce::Justification::centredLeft, true);
+}
+
 juce::Font VoviousLookAndFeel::getTextButtonFont(juce::TextButton&, int) {
-    return juce::Font(juce::FontOptions(10.5f, juce::Font::bold));
+    return juce::Font(juce::FontOptions(10.0f, juce::Font::bold));
+}
+
+juce::Font VoviousLookAndFeel::getComboBoxFont(juce::ComboBox&) {
+    return juce::Font(juce::FontOptions(10.0f, juce::Font::bold));
 }
 
 juce::Label* VoviousLookAndFeel::createSliderTextBox(juce::Slider& slider) {
@@ -183,13 +254,32 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
       AudioProcessorEditorARAExtension(&p),
       processor_(p) {
     setLookAndFeel(&lnf_);
+    setWantsKeyboardFocus(true);
+
+    // Key & Scale pickers
+    keyBox_.addItemList(juce::StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 1);
+    scaleBox_.addItemList(juce::StringArray { "Chr", "Maj", "Min" }, 1);
+    styleComboBox(keyBox_);
+    styleComboBox(scaleBox_);
 
     styleToolButton(autoBtn_, false);
     styleToolButton(resetBtn_, false);
+    styleToolButton(undoBtn_, false);
+    styleToolButton(redoBtn_, false);
+    styleToolButton(splitBtn_, false);
+    styleToolButton(glueBtn_, false);
     styleToolButton(blobsBtn_, true);
     styleToolButton(curveBtn_, true);
     styleToolButton(labelsBtn_, true);
     styleToolButton(fitBtn_, false);
+
+    autoBtn_.setTooltip("Snap all notes to Key/Scale using Correction %");
+    resetBtn_.setTooltip("Reset all notes to original untuned pitch");
+    undoBtn_.setTooltip("Undo note edit (Ctrl+Z)");
+    redoBtn_.setTooltip("Redo note edit (Ctrl+Y)");
+    splitBtn_.setTooltip("Split selected note at playhead or midpoint (S)");
+    glueBtn_.setTooltip("Glue selected note with closest neighbor (G)");
+    fitBtn_.setTooltip("Fit entire vocal clip into view");
 
     blobsBtn_.setToggleState(showBlobs_, juce::dontSendNotification);
     curveBtn_.setToggleState(showCurve_, juce::dontSendNotification);
@@ -198,8 +288,9 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     autoBtn_.onClick = [this] {
         if (auto* ctrl = getSpecialisedController()) {
             if (auto* src = getActiveAudioSource()) {
+                pushUndoSnapshot();
                 const float corr = processor_.getAPVTS().getRawParameterValue("correction")->load() / 100.0f;
-                ctrl->applyAutoCorrection(src, corr);
+                ctrl->applyAutoCorrection(src, corr, getKeyRoot(), getScaleMode());
                 cachedData_ = ctrl->copyAnalyzedSource(src);
                 triggerReRenderNow();
                 repaint();
@@ -209,6 +300,7 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     resetBtn_.onClick = [this] {
         if (auto* ctrl = getSpecialisedController()) {
             if (auto* src = getActiveAudioSource()) {
+                pushUndoSnapshot();
                 ctrl->resetNotes(src);
                 cachedData_ = ctrl->copyAnalyzedSource(src);
                 triggerReRenderNow();
@@ -216,6 +308,10 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
             }
         }
     };
+    undoBtn_.onClick  = [this] { performUndo(); };
+    redoBtn_.onClick  = [this] { performRedo(); };
+    splitBtn_.onClick = [this] { performSplitSelected(); };
+    glueBtn_.onClick  = [this] { performGlueSelected(); };
     blobsBtn_.onClick = [this] { showBlobs_ = blobsBtn_.getToggleState(); repaint(); };
     curveBtn_.onClick = [this] { showCurve_ = curveBtn_.getToggleState(); repaint(); };
     labelsBtn_.onClick = [this] { showLabels_ = labelsBtn_.getToggleState(); repaint(); };
@@ -245,6 +341,8 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     }
 
     auto& apvts = processor_.getAPVTS();
+    keyAttach_          = std::make_unique<ComboBoxAttachment>(apvts, "key_root", keyBox_);
+    scaleAttach_        = std::make_unique<ComboBoxAttachment>(apvts, "scale_mode", scaleBox_);
     pitchShiftAttach_   = std::make_unique<SliderAttachment>(apvts, "pitch_shift", pitchShiftSlider_);
     formantShiftAttach_ = std::make_unique<SliderAttachment>(apvts, "formant_shift", formantShiftSlider_);
     correctionAttach_   = std::make_unique<SliderAttachment>(apvts, "correction", correctionSlider_);
@@ -254,14 +352,18 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     formantLockAttach_  = std::make_unique<ButtonAttachment>(apvts, "formant_lock", formantLockToggle_);
     bypassAttach_       = std::make_unique<ButtonAttachment>(apvts, "bypass", bypassToggle_);
 
-    lastPitchShiftSt_ = apvts.getRawParameterValue("pitch_shift")->load();
+    lastPitchShiftSt_   = apvts.getRawParameterValue("pitch_shift")->load();
     lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
-    lastFormantLock_ = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
-    lastDriftSmooth_ = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
-    lastTransitionMs_ = apvts.getRawParameterValue("transition_ms")->load();
-    lastVibratoKeep_ = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
+    lastFormantLock_    = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    lastDriftSmooth_    = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    lastTransitionMs_   = apvts.getRawParameterValue("transition_ms")->load();
+    lastVibratoKeep_    = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
+    lastKeyRoot_        = getKeyRoot();
+    lastScaleMode_      = getScaleMode();
 
-    setSize(1080, 480);
+    updateHistoryButtonStates();
+
+    setSize(1120, 480);
     setResizeLimits(720, 340, 2560, 1440);
     setResizable(true, true);
 
@@ -276,14 +378,217 @@ VoxeraAudioProcessorEditor::~VoxeraAudioProcessorEditor() {
 
 void VoxeraAudioProcessorEditor::styleToolButton(juce::TextButton& btn, bool isToggle) {
     btn.setClickingTogglesState(isToggle);
+    btn.setWantsKeyboardFocus(false);
     addAndMakeVisible(btn);
+}
+
+void VoxeraAudioProcessorEditor::styleComboBox(juce::ComboBox& box) {
+    box.setJustificationType(juce::Justification::centredLeft);
+    box.setWantsKeyboardFocus(false);
+    addAndMakeVisible(box);
 }
 
 void VoxeraAudioProcessorEditor::styleSlider(juce::Slider& slider, const juce::String& suffix) {
     slider.setSliderStyle(juce::Slider::LinearHorizontal);
     slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 17);
     slider.setTextValueSuffix(suffix);
+    slider.setWantsKeyboardFocus(false);
     addAndMakeVisible(slider);
+}
+
+int VoxeraAudioProcessorEditor::getKeyRoot() const noexcept {
+    if (auto* p = processor_.getAPVTS().getRawParameterValue("key_root")) {
+        return std::clamp(static_cast<int>(std::round(p->load())), 0, 11);
+    }
+    return 0;
+}
+
+int VoxeraAudioProcessorEditor::getScaleMode() const noexcept {
+    if (auto* p = processor_.getAPVTS().getRawParameterValue("scale_mode")) {
+        return std::clamp(static_cast<int>(std::round(p->load())), 0, 2);
+    }
+    return 0;
+}
+
+void VoxeraAudioProcessorEditor::pushUndoSnapshot() {
+    if (cachedData_.notes.empty()) return;
+    undoStack_.push_back(cachedData_.notes);
+    if (undoStack_.size() > 40) undoStack_.pop_front();
+    redoStack_.clear();
+    updateHistoryButtonStates();
+}
+
+void VoxeraAudioProcessorEditor::updateHistoryButtonStates() {
+    undoBtn_.setEnabled(!undoStack_.empty());
+    redoBtn_.setEnabled(!redoStack_.empty());
+    const bool hasSel = (selectedNoteId_ >= 0);
+    splitBtn_.setEnabled(hasSel);
+    glueBtn_.setEnabled(hasSel && cachedData_.notes.size() >= 2);
+}
+
+void VoxeraAudioProcessorEditor::applyNotesToControllerAndRender() {
+    if (auto* ctrl = getSpecialisedController()) {
+        if (auto* src = getActiveAudioSource()) {
+            ctrl->replaceNotes(src, cachedData_.notes);
+        }
+    }
+    updateHistoryButtonStates();
+    triggerReRenderNow();
+    repaint();
+}
+
+void VoxeraAudioProcessorEditor::performUndo() {
+    if (undoStack_.empty()) return;
+    redoStack_.push_back(cachedData_.notes);
+    if (redoStack_.size() > 40) redoStack_.pop_front();
+    cachedData_.notes = undoStack_.back();
+    undoStack_.pop_back();
+    applyNotesToControllerAndRender();
+}
+
+void VoxeraAudioProcessorEditor::performRedo() {
+    if (redoStack_.empty()) return;
+    undoStack_.push_back(cachedData_.notes);
+    if (undoStack_.size() > 40) undoStack_.pop_front();
+    cachedData_.notes = redoStack_.back();
+    redoStack_.pop_back();
+    applyNotesToControllerAndRender();
+}
+
+void VoxeraAudioProcessorEditor::performSplitSelected() {
+    if (selectedNoteId_ < 0 || cachedData_.notes.empty()) return;
+    int idx = -1;
+    int maxId = 0;
+    for (int i = 0; i < static_cast<int>(cachedData_.notes.size()); ++i) {
+        maxId = std::max(maxId, cachedData_.notes[static_cast<size_t>(i)].id);
+        if (cachedData_.notes[static_cast<size_t>(i)].id == selectedNoteId_) idx = i;
+    }
+    if (idx < 0) return;
+
+    const auto orig = cachedData_.notes[static_cast<size_t>(idx)];
+    const double dur = orig.endSec - orig.startSec;
+    if (dur < 0.14) return;
+
+    double splitT = orig.startSec + dur * 0.5;
+    if (playheadSec_ > orig.startSec + 0.06 && playheadSec_ < orig.endSec - 0.06) {
+        splitT = playheadSec_;
+    }
+
+    pushUndoSnapshot();
+
+    auto left = orig;
+    left.endSec = splitT;
+    left.contour.clear();
+
+    auto right = orig;
+    right.id = maxId + 1;
+    right.startSec = splitT;
+    right.contour.clear();
+
+    for (const auto& pt : orig.contour) {
+        if (pt.timeSec < splitT) left.contour.push_back(pt);
+        else right.contour.push_back(pt);
+    }
+
+    auto calcMedian = [](const std::vector<voxera::dsp::PitchFrame>& c, float fallback) {
+        std::vector<float> vals;
+        for (const auto& p : c) if (p.voiced) vals.push_back(p.midiPitch);
+        if (vals.empty()) return fallback;
+        std::sort(vals.begin(), vals.end());
+        return vals[vals.size() / 2];
+    };
+    const float shift = orig.targetMidi - orig.originalMidi;
+    left.originalMidi = calcMedian(left.contour, orig.originalMidi);
+    left.targetMidi = std::clamp(left.originalMidi + shift, 36.0f, 88.0f);
+    right.originalMidi = calcMedian(right.contour, orig.originalMidi);
+    right.targetMidi = std::clamp(right.originalMidi + shift, 36.0f, 88.0f);
+
+    cachedData_.notes[static_cast<size_t>(idx)] = std::move(left);
+    cachedData_.notes.insert(cachedData_.notes.begin() + idx + 1, std::move(right));
+    applyNotesToControllerAndRender();
+}
+
+void VoxeraAudioProcessorEditor::performGlueSelected() {
+    if (selectedNoteId_ < 0 || cachedData_.notes.size() < 2) return;
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(cachedData_.notes.size()); ++i) {
+        if (cachedData_.notes[static_cast<size_t>(i)].id == selectedNoteId_) { idx = i; break; }
+    }
+    if (idx < 0) return;
+
+    int neighborIdx = -1;
+    double bestGap = 1e9;
+    if (idx + 1 < static_cast<int>(cachedData_.notes.size())) {
+        const double gap = std::abs(cachedData_.notes[static_cast<size_t>(idx + 1)].startSec -
+                                    cachedData_.notes[static_cast<size_t>(idx)].endSec);
+        if (gap < bestGap) { bestGap = gap; neighborIdx = idx + 1; }
+    }
+    if (idx - 1 >= 0) {
+        const double gap = std::abs(cachedData_.notes[static_cast<size_t>(idx)].startSec -
+                                    cachedData_.notes[static_cast<size_t>(idx - 1)].endSec);
+        if (gap < bestGap) { bestGap = gap; neighborIdx = idx - 1; }
+    }
+    if (neighborIdx < 0 || bestGap > 0.35) return;
+
+    const int firstIdx = std::min(idx, neighborIdx);
+    const int secondIdx = std::max(idx, neighborIdx);
+    pushUndoSnapshot();
+
+    auto merged = cachedData_.notes[static_cast<size_t>(firstIdx)];
+    const auto& next = cachedData_.notes[static_cast<size_t>(secondIdx)];
+    const double d1 = std::max(0.01, merged.endSec - merged.startSec);
+    const double d2 = std::max(0.01, next.endSec - next.startSec);
+    merged.endSec = std::max(merged.endSec, next.endSec);
+    merged.originalMidi = static_cast<float>((merged.originalMidi * d1 + next.originalMidi * d2) / (d1 + d2));
+    merged.targetMidi   = static_cast<float>((merged.targetMidi * d1 + next.targetMidi * d2) / (d1 + d2));
+    merged.isUnvoiced   = merged.isUnvoiced && next.isUnvoiced;
+    merged.contour.insert(merged.contour.end(), next.contour.begin(), next.contour.end());
+    std::sort(merged.contour.begin(), merged.contour.end(),
+              [](const voxera::dsp::PitchFrame& a, const voxera::dsp::PitchFrame& b) {
+                  return a.timeSec < b.timeSec;
+              });
+
+    selectedNoteId_ = merged.id;
+    cachedData_.notes[static_cast<size_t>(firstIdx)] = std::move(merged);
+    cachedData_.notes.erase(cachedData_.notes.begin() + secondIdx);
+    applyNotesToControllerAndRender();
+}
+
+void VoxeraAudioProcessorEditor::resetSelectedNote() {
+    if (selectedNoteId_ < 0) return;
+    for (auto& n : cachedData_.notes) {
+        if (n.id == selectedNoteId_) {
+            if (std::abs(n.targetMidi - n.originalMidi) < 0.005f) return;
+            pushUndoSnapshot();
+            n.targetMidi = n.originalMidi;
+            if (auto* ctrl = getSpecialisedController()) {
+                if (auto* src = getActiveAudioSource()) {
+                    ctrl->setNoteTargetMidi(src, n.id, n.targetMidi);
+                }
+            }
+            triggerReRenderNow();
+            repaint();
+            return;
+        }
+    }
+}
+
+void VoxeraAudioProcessorEditor::nudgeSelectedNote(float deltaSemitones) {
+    if (selectedNoteId_ < 0) return;
+    for (auto& n : cachedData_.notes) {
+        if (n.id == selectedNoteId_) {
+            pushUndoSnapshot();
+            n.targetMidi = std::clamp(n.targetMidi + deltaSemitones, 36.0f, 88.0f);
+            if (auto* ctrl = getSpecialisedController()) {
+                if (auto* src = getActiveAudioSource()) {
+                    ctrl->setNoteTargetMidi(src, n.id, n.targetMidi);
+                }
+            }
+            triggerReRenderNow();
+            repaint();
+            return;
+        }
+    }
 }
 
 VoxeraARADocumentController* VoxeraAudioProcessorEditor::getSpecialisedController() const noexcept {
@@ -331,7 +636,6 @@ void VoxeraAudioProcessorEditor::fitMidiRangeToNotes() {
         return;
     }
 
-    // Use 10th-90th percentiles so stray outliers NEVER squish vocal blobs!
     std::sort(vals.begin(), vals.end());
     const size_t iLo = static_cast<size_t>(std::floor(static_cast<double>(vals.size() - 1) * 0.10));
     const size_t iHi = static_cast<size_t>(std::ceil(static_cast<double>(vals.size() - 1) * 0.90));
@@ -364,6 +668,12 @@ void VoxeraAudioProcessorEditor::refreshFromARA() {
     if (sourceChanged || countChanged) {
         activeSourcePtr_ = src;
         cachedData_ = std::move(data);
+        if (sourceChanged) {
+            undoStack_.clear();
+            redoStack_.clear();
+            selectedNoteId_ = -1;
+        }
+        updateHistoryButtonStates();
         if (!cachedData_.notes.empty()) {
             viewStartSec_ = std::max(0.0, cachedData_.notes.front().startSec - 0.35);
             viewSpanSec_ = std::clamp(cachedData_.durationSec, 3.5, 5.5);
@@ -387,25 +697,24 @@ void VoxeraAudioProcessorEditor::triggerReRenderNow() {
     auto* src = getActiveAudioSource();
     if (ctrl == nullptr || src == nullptr) return;
     auto& apvts = processor_.getAPVTS();
-    const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
-    const float fShift = apvts.getRawParameterValue("formant_shift")->load();
-    const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    const float pShift  = apvts.getRawParameterValue("pitch_shift")->load();
+    const float fShift  = apvts.getRawParameterValue("formant_shift")->load();
+    const bool  fLock   = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
     const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
     const float transMs = apvts.getRawParameterValue("transition_ms")->load();
     const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
-    lastPitchShiftSt_ = pShift;
+    lastPitchShiftSt_   = pShift;
     lastFormantShiftSt_ = fShift;
-    lastFormantLock_ = fLock;
-    lastDriftSmooth_ = drift01;
-    lastTransitionMs_ = transMs;
-    lastVibratoKeep_ = vibKeep;
+    lastFormantLock_    = fLock;
+    lastDriftSmooth_    = drift01;
+    lastTransitionMs_   = transMs;
+    lastVibratoKeep_    = vibKeep;
     ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep);
 }
 
 void VoxeraAudioProcessorEditor::timerCallback() {
     bool needsRepaint = false;
 
-    // 1. Poll ARA document analysis & clean up retired audio buffers (~4 Hz)
     if (++araPollTick_ >= 6) {
         araPollTick_ = 0;
         if (draggingNoteId_ < 0 && !draggingMinimap_) {
@@ -416,14 +725,22 @@ void VoxeraAudioProcessorEditor::timerCallback() {
         }
     }
 
-    // 2. Watch all APVTS tuning macros to update both visual pitch curve & ARA playback
     auto& apvts = processor_.getAPVTS();
-    const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
-    const float fShift = apvts.getRawParameterValue("formant_shift")->load();
-    const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    const float pShift  = apvts.getRawParameterValue("pitch_shift")->load();
+    const float fShift  = apvts.getRawParameterValue("formant_shift")->load();
+    const bool  fLock   = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
     const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
     const float transMs = apvts.getRawParameterValue("transition_ms")->load();
     const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
+    const int keyRoot   = getKeyRoot();
+    const int scaleMode = getScaleMode();
+
+    if (keyRoot != lastKeyRoot_ || scaleMode != lastScaleMode_) {
+        lastKeyRoot_ = keyRoot;
+        lastScaleMode_ = scaleMode;
+        needsRepaint = true;
+    }
+
     if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
         std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
         fLock != lastFormantLock_ ||
@@ -432,12 +749,12 @@ void VoxeraAudioProcessorEditor::timerCallback() {
         std::abs(vibKeep - lastVibratoKeep_) > 0.008f) {
         const bool curveChanged = (std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
                                    std::abs(vibKeep - lastVibratoKeep_) > 0.008f);
-        lastPitchShiftSt_ = pShift;
+        lastPitchShiftSt_   = pShift;
         lastFormantShiftSt_ = fShift;
-        lastFormantLock_ = fLock;
-        lastDriftSmooth_ = drift01;
-        lastTransitionMs_ = transMs;
-        lastVibratoKeep_ = vibKeep;
+        lastFormantLock_    = fLock;
+        lastDriftSmooth_    = drift01;
+        lastTransitionMs_   = transMs;
+        lastVibratoKeep_    = vibKeep;
         if (curveChanged) needsRepaint = true;
         scheduleReRender();
     }
@@ -448,7 +765,6 @@ void VoxeraAudioProcessorEditor::timerCallback() {
         }
     }
 
-    // 3. Smooth live playhead sync from Cubase ARA transport (25 Hz)
     if (auto* ctrl = getSpecialisedController()) {
         const double ph = ctrl->getLastPlaybackTimeSec();
         const bool pl = ctrl->getLastIsPlaying();
@@ -474,7 +790,7 @@ VoxeraAudioProcessorEditor::LayoutMetrics VoxeraAudioProcessorEditor::computeMet
     const int h = getHeight();
     m.topBarH = 38;
     m.rulerH = 26;
-    m.keyRailW = 48;
+    m.keyRailW = 54;
     m.inspectorW = juce::jlimit(224, 262, w / 4);
     m.minimapH = (h < 390) ? 42 : 54;
     m.gridX = m.keyRailW;
@@ -512,13 +828,14 @@ int VoxeraAudioProcessorEditor::hitTestNoteId(juce::Point<int> pos) const noexce
     if (pos.x < m.gridX || pos.x > m.gridX + m.gridW || pos.y < m.gridY || pos.y > m.gridY + m.gridH)
         return -1;
 
+    const bool bypassOn = processor_.getAPVTS().getRawParameterValue("bypass")->load() > 0.5f;
     const float rowH = static_cast<float>(m.gridH) / std::max(1.0f, maxMidi_ - minMidi_);
     const float halfH = std::max(9.0f, rowH * 0.54f);
     for (const auto& n : cachedData_.notes) {
         if (n.isUnvoiced) continue;
         const float x1 = timeToX(n.startSec, m);
         const float x2 = timeToX(n.endSec, m);
-        const float y = midiToY(n.targetMidi, m);
+        const float y = midiToY(bypassOn ? n.originalMidi : n.targetMidi, m);
         if (static_cast<float>(pos.x) >= x1 && static_cast<float>(pos.x) <= std::max(x1 + 8.0f, x2) &&
             std::abs(static_cast<float>(pos.y) - y) <= halfH) {
             return n.id;
@@ -527,7 +844,40 @@ int VoxeraAudioProcessorEditor::hitTestNoteId(juce::Point<int> pos) const noexce
     return -1;
 }
 
+void VoxeraAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
+    const auto m = computeMetrics();
+    const auto pos = e.getPosition();
+    const int hit = hitTestNoteId(pos);
+    int keyHover = -1;
+    if (pos.y >= m.gridY && pos.y <= m.gridY + m.gridH && pos.x < m.gridX + m.gridW) {
+        keyHover = static_cast<int>(std::round(yToMidi(static_cast<float>(pos.y), m)));
+    }
+
+    if (hit >= 0) {
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    } else if (pos.y >= m.minimapY && pos.x < m.gridX + m.gridW) {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    } else {
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+    }
+
+    if (hit != hoveredNoteId_ || keyHover != hoveredMidiKey_) {
+        hoveredNoteId_ = hit;
+        hoveredMidiKey_ = keyHover;
+        repaint();
+    }
+}
+
+void VoxeraAudioProcessorEditor::mouseExit(const juce::MouseEvent&) {
+    if (hoveredNoteId_ != -1 || hoveredMidiKey_ != -1) {
+        hoveredNoteId_ = -1;
+        hoveredMidiKey_ = -1;
+        repaint();
+    }
+}
+
 void VoxeraAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
+    grabKeyboardFocus();
     const auto m = computeMetrics();
     const auto pos = e.getPosition();
 
@@ -543,10 +893,19 @@ void VoxeraAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
 
     const int hit = hitTestNoteId(pos);
     selectedNoteId_ = hit;
+    updateHistoryButtonStates();
+
+    // Right-click a note resets just that note
+    if (hit >= 0 && e.mods.isPopupMenu()) {
+        resetSelectedNote();
+        return;
+    }
+
     if (hit >= 0) {
         for (const auto& n : cachedData_.notes) {
             if (n.id == hit) {
                 draggingNoteId_ = hit;
+                dragPushedUndo_ = false;
                 dragStartY_ = static_cast<float>(pos.y);
                 dragStartTargetMidi_ = n.targetMidi;
                 break;
@@ -570,11 +929,18 @@ void VoxeraAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
 
     if (draggingNoteId_ >= 0) {
         const float dy = dragStartY_ - static_cast<float>(pos.y);
+        if (!dragPushedUndo_ && std::abs(dy) >= 2.0f) {
+            pushUndoSnapshot();
+            dragPushedUndo_ = true;
+        }
         const float midiPerPx = std::max(1.0f, maxMidi_ - minMidi_) / std::max(1.0f, static_cast<float>(m.gridH));
         const float scale = e.mods.isShiftDown() ? 0.25f : 1.0f;
         float nextMidi = std::clamp(dragStartTargetMidi_ + dy * midiPerPx * scale, 36.0f, 88.0f);
         if (!e.mods.isShiftDown() && !e.mods.isAltDown()) {
-            nextMidi = std::round(nextMidi);
+            const int sm = getScaleMode();
+            nextMidi = (sm > 0)
+                           ? VoxeraARADocumentController::snapMidiToScale(nextMidi, getKeyRoot(), sm)
+                           : std::round(nextMidi);
         }
         for (auto& n : cachedData_.notes) {
             if (n.id == draggingNoteId_) {
@@ -592,10 +958,11 @@ void VoxeraAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void VoxeraAudioProcessorEditor::mouseUp(const juce::MouseEvent&) {
-    if (draggingNoteId_ >= 0) {
+    if (draggingNoteId_ >= 0 && dragPushedUndo_) {
         triggerReRenderNow();
     }
     draggingNoteId_ = -1;
+    dragPushedUndo_ = false;
     draggingMinimap_ = false;
 }
 
@@ -604,7 +971,8 @@ void VoxeraAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     if (hit < 0) return;
     for (auto& n : cachedData_.notes) {
         if (n.id == hit) {
-            n.targetMidi = std::round(n.originalMidi);
+            pushUndoSnapshot();
+            n.targetMidi = VoxeraARADocumentController::snapMidiToScale(n.originalMidi, getKeyRoot(), getScaleMode());
             if (auto* ctrl = getSpecialisedController()) {
                 if (auto* src = getActiveAudioSource()) {
                     ctrl->setNoteTargetMidi(src, hit, n.targetMidi);
@@ -630,12 +998,68 @@ void VoxeraAudioProcessorEditor::mouseWheelMove(const juce::MouseEvent& e, const
     repaint();
 }
 
+bool VoxeraAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() || mods.isCtrlDown()) {
+        if (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z') {
+            if (mods.isShiftDown()) performRedo();
+            else performUndo();
+            return true;
+        }
+        if (key.getKeyCode() == 'Y' || key.getKeyCode() == 'y') {
+            performRedo();
+            return true;
+        }
+    }
+    if (key.isKeyCode(juce::KeyPress::upKey)) {
+        nudgeSelectedNote(mods.isShiftDown() ? 0.1f : 1.0f);
+        return true;
+    }
+    if (key.isKeyCode(juce::KeyPress::downKey)) {
+        nudgeSelectedNote(mods.isShiftDown() ? -0.1f : -1.0f);
+        return true;
+    }
+    if (key.isKeyCode(juce::KeyPress::backspaceKey) || key.isKeyCode(juce::KeyPress::deleteKey)) {
+        resetSelectedNote();
+        return true;
+    }
+    if (key.getTextCharacter() == 's' || key.getTextCharacter() == 'S') {
+        performSplitSelected();
+        return true;
+    }
+    if (key.getTextCharacter() == 'g' || key.getTextCharacter() == 'G') {
+        performGlueSelected();
+        return true;
+    }
+    return false;
+}
+
 void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     const int w = getWidth();
     const int h = getHeight();
     const auto m = computeMetrics();
     const bool bypassOn = processor_.getAPVTS().getRawParameterValue("bypass")->load() > 0.5f;
     const float keepFactor = bypassOn ? 1.0f : std::clamp(lastVibratoKeep_ * (1.0f - lastDriftSmooth_ * 0.72f), 0.0f, 1.5f);
+    const int keyRoot = getKeyRoot();
+    const int scaleMode = getScaleMode();
+
+    // Find MIDI key sounding under Cubase's playhead for live piano-rail glow
+    int playheadMidiKey = -1;
+    if (playheadSec_ > 0.0 || isPlaying_) {
+        for (const auto& n : cachedData_.notes) {
+            if (!n.isUnvoiced && playheadSec_ >= n.startSec && playheadSec_ <= n.endSec) {
+                playheadMidiKey = static_cast<int>(std::round(bypassOn ? n.originalMidi : n.targetMidi));
+                break;
+            }
+        }
+    }
+    int selectedMidiKey = -1;
+    for (const auto& n : cachedData_.notes) {
+        if (n.id == selectedNoteId_) {
+            selectedMidiKey = static_cast<int>(std::round(bypassOn ? n.originalMidi : n.targetMidi));
+            break;
+        }
+    }
 
     // 1. Matte Vovious charcoal base (#28282B)
     g.fillAll(juce::Colour(0xff28282b));
@@ -648,9 +1072,9 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
 
     // Brand mark + version
     g.setColour(juce::Colour(0xfff4f4f5));
-    g.setFont(juce::FontOptions(13.5f, juce::Font::bold));
+    g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
     g.drawText(juce::String(juce::CharPointer_UTF8("L\xE1\xBB\xAD" "aTuning v")) + voxera::config::kPluginVersion,
-               14, 0, 122, m.topBarH, juce::Justification::left);
+               12, 0, 118, m.topBarH, juce::Justification::left);
 
     const bool araBound = processor_.isBoundToARA();
     const int noteCount = static_cast<int>(cachedData_.notes.size());
@@ -669,16 +1093,15 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         statusText = "ARA 2 | WAIT AUDIO";
         statusCol = juce::Colour(0xfffbbf24);
     }
-    const int buttonsEnd = 136 + 6 * 50;
-    const int statusX = juce::jmax(buttonsEnd + 8, w - m.inspectorW - 190);
-    const int statusW = juce::jmax(0, (w - m.inspectorW - 12) - statusX);
-    if (statusW > 48) {
+    const int rightOfToolbar = fitBtn_.getRight() + 10;
+    const int statusW = (w - m.inspectorW - 12) - rightOfToolbar;
+    if (statusW >= 88) {
         g.setColour(statusCol);
-        g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-        g.drawText(statusText, statusX, 0, statusW, m.topBarH, juce::Justification::right);
+        g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        g.drawText(statusText, rightOfToolbar, 0, statusW, m.topBarH, juce::Justification::right);
     }
 
-    // 3. Top Timeline Ruler + Recessed Cycle Groove (exact PitchCanvas.tsx!)
+    // 3. Top Timeline Ruler + Recessed Cycle Groove
     g.setColour(juce::Colour(0xff2d2d30));
     g.fillRect(0, m.topBarH, w - m.inspectorW, m.rulerH);
     const float grooveY = static_cast<float>(m.gridY - 9);
@@ -702,8 +1125,8 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setColour(juce::Colour(0x80000000));
     g.fillRect(0, m.gridY - 1, w - m.inspectorW, 1);
 
-    // 4. Horizontal Pitch Rows & Clean Minimalist Key Rail
-    g.setColour(juce::Colour(0xff2c2c2f));
+    // 4. Scale-Aware Horizontal Rows & Authentic Matte-Dark Piano Key Rail
+    g.setColour(juce::Colour(0xff26262a));
     g.fillRect(0, m.gridY, m.keyRailW, m.gridH);
 
     const int loMidi = static_cast<int>(std::floor(minMidi_));
@@ -712,27 +1135,67 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     for (int midi = loMidi; midi <= hiMidi; ++midi) {
         const int pc = ((midi % 12) + 12) % 12;
         const bool isBlack = (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10);
-        const bool isRoot = (pc == ((voxera::config::kDefaultKeyRoot % 12) + 12) % 12);
+        const bool isRoot = (pc == keyRoot);
+        const bool inScale = VoxeraARADocumentController::isMidiInScale(midi, keyRoot, scaleMode);
+        const bool isPlayKey = (midi == playheadMidiKey);
+        const bool isSelKey = (midi == selectedMidiKey);
+        const bool isHoverKey = (midi == hoveredMidiKey_);
         const float yCenter = midiToY(static_cast<float>(midi), m);
         const float yTop = yCenter - rowH * 0.5f;
 
-        g.setColour(isBlack ? juce::Colour(0xff27272b) : juce::Colour(0xff303035));
+        // Grid row shading (highlights active scale diatonically when Major/Minor chosen!)
+        juce::Colour rowCol;
+        if (scaleMode > 0) {
+            if (isRoot)       rowCol = juce::Colour(0xff37313b);
+            else if (inScale) rowCol = juce::Colour(0xff313137);
+            else              rowCol = juce::Colour(0xff232327);
+        } else {
+            rowCol = isBlack ? juce::Colour(0xff27272b) : juce::Colour(0xff303035);
+        }
+        g.setColour(rowCol);
         g.fillRect(static_cast<float>(m.gridX), yTop, static_cast<float>(m.gridW), rowH);
+        if (isHoverKey) {
+            g.setColour(juce::Colour(0x0affffff));
+            g.fillRect(static_cast<float>(m.gridX), yTop, static_cast<float>(m.gridW), rowH);
+        }
         g.setColour(juce::Colour(0x45000000));
         g.drawHorizontalLine(static_cast<int>(yTop), static_cast<float>(m.gridX), static_cast<float>(m.gridX + m.gridW));
 
-        // Key rail dark/light shading
-        g.setColour(isBlack ? juce::Colour(0xff232327) : juce::Colour(0xff2e2e33));
-        g.fillRect(0.0f, yTop, static_cast<float>(m.keyRailW), rowH);
-        g.setColour(juce::Colour(0x55000000));
-        g.drawHorizontalLine(static_cast<int>(yTop), 0.0f, static_cast<float>(m.keyRailW));
+        // Piano key rail strip (matte dark-silver natural keys, recessed obsidian black keys)
+        juce::Colour keyBg = isBlack ? juce::Colour(0xff1b1b1f) : juce::Colour(0xff383840);
+        if (isPlayKey)      keyBg = isPlaying_ ? juce::Colour(0xff059669) : juce::Colour(0xff6d28d9);
+        else if (isSelKey)  keyBg = juce::Colour(0xff7c3aed);
+        else if (isHoverKey) keyBg = isBlack ? juce::Colour(0xff28282f) : juce::Colour(0xff44444d);
 
-        if (rowH >= 10.0f || pc == 0 || isRoot) {
-            g.setColour(isRoot ? juce::Colour(0xfffb923c)
-                               : (pc == 0 ? juce::Colour(0xfff4f4f5) : juce::Colour(0xffcbd5e1)));
-            g.setFont(juce::FontOptions(rowH >= 14.0f ? 10.5f : 9.0f, (pc == 0 || isRoot) ? juce::Font::bold : juce::Font::plain));
+        const float kw = isBlack ? static_cast<float>(m.keyRailW - 18) : static_cast<float>(m.keyRailW - 1);
+        g.setColour(isBlack ? juce::Colour(0xff2e2e34) : keyBg);
+        g.fillRect(0.0f, yTop, static_cast<float>(m.keyRailW - 1), rowH);
+        if (isBlack) {
+            // Recessed black key cap on left half with subtle right-edge shadow
+            g.setColour(keyBg);
+            g.fillRoundedRectangle(0.0f, yTop + 0.5f, kw, std::max(2.0f, rowH - 1.0f), 2.0f);
+            g.setColour(juce::Colour(0x66000000));
+            g.drawVerticalLine(static_cast<int>(kw), yTop, yTop + rowH);
+        }
+        if (isRoot && scaleMode > 0) {
+            g.setColour(juce::Colour(0xfffb923c));
+            g.fillRect(0.0f, yTop + 1.0f, 3.0f, std::max(2.0f, rowH - 2.0f));
+        } else if (inScale && scaleMode > 0 && !isBlack && !isSelKey && !isPlayKey) {
+            g.setColour(juce::Colour(0x55a78bfa));
+            g.fillRect(0.0f, yTop + 2.0f, 2.0f, std::max(2.0f, rowH - 4.0f));
+        }
+        g.setColour(juce::Colour(0x55000000));
+        g.drawHorizontalLine(static_cast<int>(yTop), 0.0f, static_cast<float>(m.keyRailW - 1));
+
+        if (rowH >= 10.0f || pc == 0 || isRoot || isSelKey || isPlayKey) {
+            g.setColour((isSelKey || isPlayKey) ? juce::Colour(0xffffffff)
+                        : (isRoot ? juce::Colour(0xfffb923c)
+                                  : (pc == 0 ? juce::Colour(0xfff4f4f5)
+                                             : (isBlack ? juce::Colour(0xff94a3b8) : juce::Colour(0xffd4d4d8)))));
+            g.setFont(juce::FontOptions(rowH >= 14.0f ? 10.0f : 8.5f,
+                                        (pc == 0 || isRoot || isSelKey || isPlayKey) ? juce::Font::bold : juce::Font::plain));
             g.drawText(midiToNoteLabel(static_cast<float>(midi)),
-                       4, static_cast<int>(yTop), m.keyRailW - 10, static_cast<int>(std::max(10.0f, rowH)),
+                       4, static_cast<int>(yTop), m.keyRailW - 9, static_cast<int>(std::max(10.0f, rowH)),
                        juce::Justification::centredRight);
         }
     }
@@ -743,7 +1206,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     g.saveState();
     g.reduceClipRegion(m.gridX, m.gridY, m.gridW, m.gridH);
 
-    // 5. Soft Filled Ghost Vocal Waveform Polygon (EXACT PitchCanvas.tsx 0.068 alpha!)
+    // 5. Soft Filled Ghost Vocal Waveform Polygon
     if (cachedData_.waveformPeaks.size() > 2 && cachedData_.durationSec > 0.05) {
         const int nPeaks = static_cast<int>(cachedData_.waveformPeaks.size());
         const float midY = static_cast<float>(m.gridY) + static_cast<float>(m.gridH) * 0.5f;
@@ -772,7 +1235,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         }
     }
 
-    // 6. Sculpted Vovious Vibrant Pitch-Warped Organic Blobs + Continuous White Pitch Curve
+    // 6. Sculpted Vovious Vibrant Pitch-Warped Organic Blobs + Original Ghost Outline
     if (!cachedData_.notes.empty()) {
         const float baseHalfH = std::max(8.5f, rowH * 0.56f);
         float prevRightEdge = -1e9f;
@@ -791,9 +1254,9 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
             const float yc = midiToY(displayMidi, m);
             const double noteDur = std::max(0.02, n.endSec - n.startSec);
             const bool isSel = (n.id == selectedNoteId_);
+            const bool isHover = (n.id == hoveredNoteId_);
             const bool isShortTransient = (noteDur < 0.18 || bw < 36.0f);
 
-            // Compute expressive pitch instability (shifts hue toward magenta/crimson on expressive spikes)
             float rmsDev = 0.0f;
             int vCount = 0;
             for (const auto& pt : n.contour) {
@@ -806,12 +1269,22 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
             const float exprIntensity = std::clamp(rmsDev * 2.1f + (noteDur < 0.16 ? 0.32f : 0.0f), 0.0f, 1.0f);
             const auto col = midiToVoviousColours(displayMidi, exprIntensity);
 
-            // Soft dashed ghost reference when user dragged this note
+            // Vovious-style hollow ghost outline at ORIGINAL untuned pitch when note was shifted!
             if (!bypassOn && std::abs(n.targetMidi - n.originalMidi) > 0.08f) {
                 const float origY = midiToY(n.originalMidi, m);
-                g.setColour(juce::Colour(0x44ffffff));
-                float dashes[2] = { 3.0f, 3.0f };
+                const float ghostH = std::max(10.0f, baseHalfH * 1.45f);
+                const juce::Rectangle<float> ghostRect(x1 + 0.5f, origY - ghostH * 0.5f,
+                                                       std::max(6.0f, bw - 1.0f), ghostH);
+                g.setColour(juce::Colour(0x16ffffff));
+                g.fillRoundedRectangle(ghostRect, 4.0f);
+                g.setColour(juce::Colour(0x52ffffff));
+                float dashes[2] = { 3.5f, 3.0f };
                 g.drawDashedLine(juce::Line<float>(x1, origY, x1 + bw, origY), dashes, 2, 1.0f);
+                g.drawRoundedRectangle(ghostRect, 4.0f, 0.9f);
+                // Subtle vertical shift tether showing how far the note was pulled
+                const float cx = x1 + bw * 0.5f;
+                g.setColour(juce::Colour(0x45c4b5fd));
+                g.drawLine(cx, origY, cx, yc, 1.0f);
             }
 
             if (showBlobs_) {
@@ -825,9 +1298,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                 for (int s = 0; s <= samples; ++s) {
                     const float u = static_cast<float>(s) / static_cast<float>(samples);
                     const float px = x1 + u * bw;
-                    const double t = n.startSec + static_cast<double>(u) * noteDur;
 
-                    // Interpolate local pitch deviation & RMS amplitude from real contour
                     float amp = 0.72f;
                     float dev = 0.0f;
                     if (n.contour.size() >= 2) {
@@ -860,7 +1331,6 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                     botPts.push_back({ px, by });
                     minY = std::min(minY, ty);
                     maxY = std::max(maxY, by);
-                    (void)t;
                 }
 
                 juce::Path blob;
@@ -874,8 +1344,10 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                                               juce::Colour(0x7a52525b), 0.0f, maxY, false);
                     g.setGradientFill(grad);
                 } else {
-                    juce::ColourGradient grad(col.top, 0.0f, minY, col.bottom, 0.0f, maxY, false);
-                    grad.addColour(0.5, col.mid);
+                    const float boost = isHover ? 0.12f : 0.0f;
+                    juce::ColourGradient grad(col.top.brighter(boost), 0.0f, minY,
+                                              col.bottom.brighter(boost), 0.0f, maxY, false);
+                    grad.addColour(0.5, col.mid.brighter(boost));
                     g.setGradientFill(grad);
                 }
                 g.fillPath(blob);
@@ -885,26 +1357,32 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                     g.strokePath(blob, juce::PathStrokeType(3.4f));
                     g.setColour(juce::Colour(0xffffffff));
                     g.strokePath(blob, juce::PathStrokeType(1.6f));
+                } else if (isHover) {
+                    g.setColour(juce::Colour(0xaaffffff));
+                    g.strokePath(blob, juce::PathStrokeType(1.3f));
                 } else {
                     g.setColour(bypassOn ? juce::Colour(0x55cbd5e1) : juce::Colour(0x45000000));
                     g.strokePath(blob, juce::PathStrokeType(0.9f));
                 }
 
-                // Crisp dark vertical divider where adjacent blobs touch
+                // Subtle dark vertical divider where adjacent blobs touch
                 if (std::abs(x1 - prevRightEdge) < 4.0f) {
                     g.setColour(juce::Colour(0x60000000));
                     g.drawVerticalLine(static_cast<int>(x1), minY + 1.0f, maxY - 1.0f);
                 }
                 prevRightEdge = x2;
 
-                // Crisp dark horizontal pitch-center line spanning edge-to-edge
+                // Crisp dark horizontal pitch-center line
                 g.setColour(juce::Colour(0x55000000));
                 g.drawHorizontalLine(static_cast<int>(yc), x1, x1 + bw);
 
-                // Note name + cents right ABOVE each blob (exact PitchCanvas.tsx!)
-                if (showLabels_ && bw >= 32.0f) {
+                // Note name + cents right ABOVE each blob
+                if (showLabels_ && bw >= 30.0f) {
                     const int labelY = std::max(m.gridY + 2, static_cast<int>(minY) - 14);
-                    g.setColour(juce::Colour(0xebffffff));
+                    const bool outOfScale = (scaleMode > 0 && !bypassOn &&
+                                             !VoxeraARADocumentController::isMidiInScale(
+                                                 static_cast<int>(std::round(displayMidi)), keyRoot, scaleMode));
+                    g.setColour(outOfScale ? juce::Colour(0xfffbbf24) : juce::Colour(0xebffffff));
                     g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
                     g.drawText(midiToLabelWithCents(displayMidi),
                                static_cast<int>(x1) + 2, labelY,
@@ -914,7 +1392,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
             }
         }
 
-        // 7. Continuous Crisp White Pitch Curve (cleanly breaks on unvoiced gaps!)
+        // 7. Continuous Crisp White Pitch Curve (cleanly breaks on unvoiced gaps)
         if (showCurve_) {
             juce::Path pitchLine;
             bool penDown = false;
@@ -957,7 +1435,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
 
     g.restoreState();
 
-    // 8. Bottom Full-Width Minimap Navigator (exact PitchCanvas.tsx!)
+    // 8. Bottom Full-Width Minimap Navigator
     const float mmW = static_cast<float>(w - m.inspectorW);
     g.setColour(juce::Colour(0xff262428));
     g.fillRect(0, m.minimapY, w - m.inspectorW, m.minimapH);
@@ -1005,7 +1483,6 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         g.setColour(juce::Colour(0xf0e8e6ec));
         g.drawRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f, 1.8f);
 
-        // Live playhead marker on minimap
         if (playheadSec_ > 0.0 || isPlaying_) {
             const float pmx = std::clamp(static_cast<float>(playheadSec_ / cachedData_.durationSec) * mmW, 0.0f, mmW);
             g.setColour(isPlaying_ ? juce::Colour(0xff34d399) : juce::Colour(0xd9ffffff));
@@ -1027,34 +1504,38 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         }
     }
 
-    // 9. Right Structured Inspector Panel (ZERO overlap at 340px+ Cubase Lower Zone!)
+    // 9. Right Structured Inspector Panel
     const int ix = w - m.inspectorW;
     g.setColour(juce::Colour(0xff2d2d30));
     g.fillRect(ix, m.topBarH, m.inspectorW, h - m.topBarH);
     g.setColour(juce::Colour(0xff121214));
     g.fillRect(ix, m.topBarH, 1, h - m.topBarH);
 
-    // Compact selected note pill or session info inside inspector top
     const int compact = (h < 395) ? 1 : 0;
     const int headerY = m.topBarH + (compact ? 6 : 10);
     g.setColour(juce::Colour(0xff9ca3af));
     g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
-    g.drawText("SESSION", ix + 14, headerY, 80, 13, juce::Justification::left);
+    g.drawText("SESSION", ix + 14, headerY, 64, 13, juce::Justification::left);
 
-    juce::String selInfo = juce::String(noteCount) + " notes";
-    for (const auto& n : cachedData_.notes) {
-        if (n.id == selectedNoteId_) {
-            const float delta = n.targetMidi - n.originalMidi;
-            selInfo = midiToLabelWithCents(n.targetMidi);
-            if (std::abs(delta) >= 0.05f) {
-                selInfo += " (" + juce::String(delta > 0.0f ? "+" : "") + juce::String(delta, 1) + "st)";
+    const juce::String dotSep(juce::CharPointer_UTF8(" \xC2\xB7 "));
+    juce::String selInfo = keyRootName(keyRoot) + " " + scaleShortName(scaleMode) + dotSep + juce::String(noteCount) + " notes";
+    const int infoId = (selectedNoteId_ >= 0) ? selectedNoteId_ : hoveredNoteId_;
+    if (infoId >= 0) {
+        for (const auto& n : cachedData_.notes) {
+            if (n.id == infoId) {
+                const float delta = n.targetMidi - n.originalMidi;
+                selInfo = midiToLabelWithCents(n.targetMidi);
+                if (std::abs(delta) >= 0.05f) {
+                    selInfo += " (" + juce::String(delta > 0.0f ? "+" : "") + juce::String(delta, 1) + "st)";
+                }
+                selInfo += dotSep + juce::String(n.endSec - n.startSec, 2) + "s";
+                break;
             }
-            break;
         }
     }
-    g.setColour(selectedNoteId_ >= 0 ? juce::Colour(0xffc4b5fd) : juce::Colour(0xffe4e4e7));
+    g.setColour(infoId >= 0 ? juce::Colour(0xffc4b5fd) : juce::Colour(0xffe4e4e7));
     g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
-    g.drawText(selInfo, ix + 90, headerY, m.inspectorW - 104, 13, juce::Justification::right);
+    g.drawText(selInfo, ix + 68, headerY, m.inspectorW - 82, 13, juce::Justification::right);
 
     const int sep1Y = headerY + (compact ? 16 : 20);
     g.setColour(juce::Colour(0xff1c1c1f));
@@ -1085,18 +1566,41 @@ void VoxeraAudioProcessorEditor::resized() {
     const int w = getWidth();
     const int h = getHeight();
 
-    // Top toolbar buttons placed cleanly between brand and status badge
-    int bx = 136;
+    // Responsive single-row toolbar: hide rightmost extras cleanly if Cubase Lower Zone is extra narrow
+    const int maxBarX = w - m.inspectorW - 6;
+    const bool tight = (w - m.inspectorW < 720);
+    int bx = tight ? 118 : 128;
     const int by = 7;
     const int bh = 24;
-    const int bw = 46;
-    const int gap = 4;
-    for (auto* b : { &autoBtn_, &resetBtn_, &blobsBtn_, &curveBtn_, &labelsBtn_, &fitBtn_ }) {
-        b->setBounds(bx, by, bw, bh);
-        bx += bw + gap;
-    }
+    const int gap = tight ? 2 : 3;
 
-    // Match paint() inspector metrics identically so zero overlap at any Lower Zone height
+    const int keyW = tight ? 42 : 48;
+    const int scaleW = tight ? 46 : 54;
+    keyBox_.setBounds(bx, by, keyW, bh);      bx += keyW + gap;
+    scaleBox_.setBounds(bx, by, scaleW, bh);  bx += scaleW + (tight ? 4 : 7);
+
+    const int btnW = tight ? 36 : 42;
+    auto placeBtn = [&](juce::TextButton& b, int bw) {
+        const bool fits = (bx + bw <= maxBarX);
+        b.setVisible(fits);
+        if (fits) {
+            b.setBounds(bx, by, bw, bh);
+            bx += bw + gap;
+        }
+    };
+    placeBtn(autoBtn_,   btnW);
+    placeBtn(resetBtn_,  btnW);
+    placeBtn(undoBtn_,   btnW - 2);
+    placeBtn(redoBtn_,   btnW - 2);
+    placeBtn(splitBtn_,  btnW - 4);
+    placeBtn(glueBtn_,   btnW - 4);
+    bx += (tight ? 2 : 5);
+    placeBtn(blobsBtn_,  btnW);
+    placeBtn(curveBtn_,  btnW);
+    placeBtn(labelsBtn_, btnW + 2);
+    placeBtn(fitBtn_,    tight ? 28 : 34);
+
+    // Match paint() inspector metrics identically
     const int compact = (h < 395) ? 1 : 0;
     const int headerY = m.topBarH + (compact ? 6 : 10);
     const int sep1Y = headerY + (compact ? 16 : 20);

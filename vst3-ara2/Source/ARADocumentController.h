@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -69,8 +71,41 @@ public:
     AnalyzedSourceData copyAnalyzedSource(const juce::ARAAudioSource* src) const;
 
     void setNoteTargetMidi(const juce::ARAAudioSource* src, int noteId, float targetMidi);
-    void applyAutoCorrection(const juce::ARAAudioSource* src, float correctionAmount01);
+    void applyAutoCorrection(const juce::ARAAudioSource* src,
+                             float correctionAmount01,
+                             int keyRoot = 0,
+                             int scaleMode = 0);
     void resetNotes(const juce::ARAAudioSource* src);
+    void replaceNotes(const juce::ARAAudioSource* src,
+                      const std::vector<voxera::dsp::VocalNoteEvent>& notes);
+
+    static bool isMidiInScale(int midi, int keyRoot, int scaleMode) noexcept {
+        if (scaleMode == 0) return true;
+        const int rel = (((midi - keyRoot) % 12) + 12) % 12;
+        if (scaleMode == 1) {
+            // Major: 0, 2, 4, 5, 7, 9, 11
+            return rel == 0 || rel == 2 || rel == 4 || rel == 5 || rel == 7 || rel == 9 || rel == 11;
+        }
+        // Natural Minor: 0, 2, 3, 5, 7, 8, 10
+        return rel == 0 || rel == 2 || rel == 3 || rel == 5 || rel == 7 || rel == 8 || rel == 10;
+    }
+
+    static float snapMidiToScale(float midi, int keyRoot, int scaleMode) noexcept {
+        const float rounded = std::round(midi);
+        if (scaleMode == 0) return std::clamp(rounded, 36.0f, 88.0f);
+        int bestMidi = static_cast<int>(rounded);
+        float bestDist = 100.0f;
+        for (int delta = -2; delta <= 2; ++delta) {
+            const int candidate = static_cast<int>(rounded) + delta;
+            if (!isMidiInScale(candidate, keyRoot, scaleMode)) continue;
+            const float d = std::abs(static_cast<float>(candidate) - midi);
+            if (d < bestDist) {
+                bestDist = d;
+                bestMidi = candidate;
+            }
+        }
+        return std::clamp(static_cast<float>(bestMidi), 36.0f, 88.0f);
+    }
 
     // Offline message-thread re-render producing lock-free-safe audio snapshot for Cubase playback
     void reRenderSource(const juce::ARAAudioSource* src,

@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <deque>
 #include <memory>
+#include <vector>
 #include "ARADocumentController.h"
 #include "PluginProcessor.h"
 
@@ -21,7 +23,19 @@ public:
                           bool shouldDrawButtonAsHighlighted,
                           bool shouldDrawButtonAsDown) override;
 
+    void drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown,
+                      int buttonX, int buttonY, int buttonW, int buttonH,
+                      juce::ComboBox& box) override;
+
+    void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
+    void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
+                           bool isSeparator, bool isActive, bool isHighlighted,
+                           bool isTicked, bool hasSubMenu,
+                           const juce::String& text, const juce::String& shortcutKeyText,
+                           const juce::Drawable* icon, const juce::Colour* textColour) override;
+
     juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    juce::Font getComboBoxFont(juce::ComboBox&) override;
     juce::Label* createSliderTextBox(juce::Slider& slider) override;
 };
 
@@ -34,19 +48,36 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    bool keyPressed(const juce::KeyPress& key) override;
 
 private:
     void timerCallback() override;
     void styleSlider(juce::Slider& slider, const juce::String& suffix);
     void styleToolButton(juce::TextButton& btn, bool isToggle);
+    void styleComboBox(juce::ComboBox& box);
     void refreshFromARA();
     void scheduleReRender();
     void triggerReRenderNow();
+
+    // Note edit history & structural editing
+    void pushUndoSnapshot();
+    void performUndo();
+    void performRedo();
+    void performSplitSelected();
+    void performGlueSelected();
+    void resetSelectedNote();
+    void nudgeSelectedNote(float deltaSemitones);
+    void updateHistoryButtonStates();
+    void applyNotesToControllerAndRender();
+    int getKeyRoot() const noexcept;
+    int getScaleMode() const noexcept;
 
     VoxeraARADocumentController* getSpecialisedController() const noexcept;
     juce::ARAAudioSource* getActiveAudioSource() const noexcept;
@@ -54,10 +85,10 @@ private:
     struct LayoutMetrics {
         int topBarH = 38;
         int rulerH = 26;
-        int keyRailW = 48;
+        int keyRailW = 54;
         int inspectorW = 248;
         int minimapH = 54;
-        int gridX = 48;
+        int gridX = 54;
         int gridY = 64;
         int gridW = 500;
         int gridH = 280;
@@ -79,6 +110,10 @@ private:
     const juce::ARAAudioSource* activeSourcePtr_ = nullptr;
     bool araSampleAccessOk_ = false;
 
+    // Undo / Redo note stacks (bounded to 40 steps)
+    std::deque<std::vector<voxera::dsp::VocalNoteEvent>> undoStack_;
+    std::deque<std::vector<voxera::dsp::VocalNoteEvent>> redoStack_;
+
     // Live playback & debounced re-render sync
     double playheadSec_ = 0.0;
     bool isPlaying_ = false;
@@ -91,6 +126,8 @@ private:
     float lastDriftSmooth_ = 0.38f;
     float lastTransitionMs_ = 65.0f;
     float lastVibratoKeep_ = 0.88f;
+    int lastKeyRoot_ = 0;
+    int lastScaleMode_ = 0;
 
     // View & navigation state
     bool showBlobs_ = true;
@@ -102,16 +139,25 @@ private:
     float minMidi_ = 52.0f;
     float maxMidi_ = 68.0f;
 
-    // Note editing drag state
+    // Note editing & hover state
     int selectedNoteId_ = -1;
+    int hoveredNoteId_ = -1;
+    int hoveredMidiKey_ = -1;
     int draggingNoteId_ = -1;
+    bool dragPushedUndo_ = false;
     float dragStartY_ = 0.0f;
     float dragStartTargetMidi_ = 60.0f;
     bool draggingMinimap_ = false;
 
-    // Top toolbar buttons
+    // Top toolbar controls
+    juce::ComboBox keyBox_;
+    juce::ComboBox scaleBox_;
     juce::TextButton autoBtn_   { "Auto" };
     juce::TextButton resetBtn_  { "Reset" };
+    juce::TextButton undoBtn_   { "Undo" };
+    juce::TextButton redoBtn_   { "Redo" };
+    juce::TextButton splitBtn_  { "Split" };
+    juce::TextButton glueBtn_   { "Glue" };
     juce::TextButton blobsBtn_  { "Blobs" };
     juce::TextButton curveBtn_  { "Curve" };
     juce::TextButton labelsBtn_ { "Labels" };
@@ -129,7 +175,10 @@ private:
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
+    std::unique_ptr<ComboBoxAttachment> keyAttach_;
+    std::unique_ptr<ComboBoxAttachment> scaleAttach_;
     std::unique_ptr<SliderAttachment> pitchShiftAttach_;
     std::unique_ptr<SliderAttachment> formantShiftAttach_;
     std::unique_ptr<SliderAttachment> correctionAttach_;

@@ -39,6 +39,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxeraAudioProcessor::create
         voxera::config::kDefaultFormantLock));
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "bypass", 1 }, "Bypass", false));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID { "key_root", 1 }, "Key Root",
+        juce::StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" },
+        voxera::config::kDefaultKeyRoot));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID { "scale_mode", 1 }, "Scale Mode",
+        juce::StringArray { "Chromatic", "Major", "Minor" },
+        0));
 
     return { params.begin(), params.end() };
 }
