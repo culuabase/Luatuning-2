@@ -92,7 +92,8 @@ public:
                           int noteId,
                           float vibratoScale,
                           float formantShiftSt,
-                          float gainDb);
+                          float gainDb,
+                          float driftFlatten = 0.0f);
     void applyAutoCorrection(const juce::ARAAudioSource* src,
                              float correctionAmount01,
                              int keyRoot = 0,

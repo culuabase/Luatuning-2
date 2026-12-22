@@ -276,7 +276,8 @@ void VoxeraARADocumentController::setNoteOverrides(const juce::ARAAudioSource* s
                                                    int noteId,
                                                    float vibratoScale,
                                                    float formantShiftSt,
-                                                   float gainDb) {
+                                                   float gainDb,
+                                                   float driftFlatten) {
     std::scoped_lock lock(cacheMutex_);
     auto it = analysisCache_.find(src);
     if (it == analysisCache_.end()) return;
@@ -285,6 +286,7 @@ void VoxeraARADocumentController::setNoteOverrides(const juce::ARAAudioSource* s
             n.vibratoScale = std::clamp(vibratoScale, 0.0f, 1.5f);
             n.formantShiftSt = std::clamp(formantShiftSt, -6.0f, 6.0f);
             n.gainDb = std::clamp(gainDb, -12.0f, 12.0f);
+            n.driftFlatten = std::clamp(driftFlatten, 0.0f, 1.0f);
             break;
         }
     }

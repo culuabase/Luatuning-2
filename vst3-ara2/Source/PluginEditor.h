@@ -78,6 +78,9 @@ private:
     void updateInspectorTabVisibility();
     void syncNoteInspectorControls();
     void applyNoteOverridesFromUI();
+    void applyHarmonyPreset(int presetIdx);
+    void captureABSnapshot(int slot);
+    void recallABSnapshot(int slot);
     void applyNotesToControllerAndRender();
     int getKeyRoot() const noexcept;
     int getScaleMode() const noexcept;
@@ -143,6 +146,15 @@ private:
     bool updatingNoteControls_ = false;
     bool draggingRuler_ = false;
 
+    // A/B Compare snapshot state (stores full APVTS + note edits)
+    struct ABSnapshot {
+        bool valid = false;
+        juce::ValueTree apvtsState;
+        std::vector<voxera::dsp::VocalNoteEvent> notes;
+    };
+    ABSnapshot abSnapshots_[2];
+    int activeABSlot_ = 0; // 0 = A, 1 = B
+
     // View & navigation state
     bool showBlobs_ = true;
     bool showCurve_ = true;
@@ -201,12 +213,21 @@ private:
     juce::Slider hMixSlider_;
     juce::Slider hSpreadSlider_;
     juce::Slider hFormantSlider_;
+    juce::TextButton hPresetOffBtn_    { "Off" };
+    juce::TextButton hPresetDblBtn_    { "Wide Dbl" };
+    juce::TextButton hPresetTriadBtn_  { "3rd+5th" };
+    juce::TextButton hPresetChoirBtn_  { "Choir" };
 
     // Right inspector per-note override controls (Note tab, persisted in .cpr v2)
+    juce::Slider noteDriftSlider_;
     juce::Slider noteVibSlider_;
     juce::Slider noteFormantSlider_;
     juce::Slider noteGainSlider_;
     juce::TextButton resetNoteBtn_ { "Reset Note" };
+
+    // Always-visible footer A/B snapshot buttons
+    juce::TextButton abABtn_ { "A" };
+    juce::TextButton abBBtn_ { "B" };
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
