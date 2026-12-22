@@ -251,6 +251,27 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
 #include "ARADocumentController.h"
 #include "PluginProcessor.h"
 
+class VoviousLookAndFeel : public juce::LookAndFeel_V4 {
+public:
+    VoviousLookAndFeel();
+
+    void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                          float sliderPos, float minSliderPos, float maxSliderPos,
+                          juce::Slider::SliderStyle style, juce::Slider& slider) override;
+
+    void drawButtonBackground(juce::Graphics& g, juce::Button& button,
+                              const juce::Colour& backgroundColour,
+                              bool shouldDrawButtonAsHighlighted,
+                              bool shouldDrawButtonAsDown) override;
+
+    void drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
+                          bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override;
+
+    juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    juce::Label* createSliderTextBox(juce::Slider& slider) override;
+};
+
 class LuaTuningAudioProcessorEditor : public juce::AudioProcessorEditor,
                                       public juce::AudioProcessorEditorARAExtension,
                                       private juce::Timer {
@@ -277,15 +298,15 @@ private:
 
     struct LayoutMetrics {
         int topBarH = 38;
-        int rulerH = 22;
+        int rulerH = 26;
         int keyRailW = 48;
         int inspectorW = 248;
-        int minimapH = 44;
+        int minimapH = 54;
         int gridX = 48;
-        int gridY = 60;
+        int gridY = 64;
         int gridW = 500;
         int gridH = 280;
-        int minimapY = 340;
+        int minimapY = 344;
     };
     LayoutMetrics computeMetrics() const noexcept;
     int hitTestNoteId(juce::Point<int> pos) const noexcept;
@@ -296,6 +317,7 @@ private:
     void fitMidiRangeToNotes();
 
     LuaTuningAudioProcessor& processor_;
+    VoviousLookAndFeel lnf_;
 
     AnalyzedSourceData cachedData_;
     const juce::ARAAudioSource* activeSourcePtr_ = nullptr;
@@ -304,10 +326,11 @@ private:
     bool showBlobs_ = true;
     bool showCurve_ = true;
     bool showLabels_ = true;
+    bool isFitAll_ = false;
     double viewStartSec_ = 0.0;
-    double viewSpanSec_ = 8.0;
-    float minMidi_ = 48.0f;
-    float maxMidi_ = 74.0f;
+    double viewSpanSec_ = 5.0;
+    float minMidi_ = 52.0f;
+    float maxMidi_ = 68.0f;
 
     int selectedNoteId_ = -1;
     int draggingNoteId_ = -1;
@@ -320,6 +343,7 @@ private:
     juce::TextButton blobsBtn_  { "Blobs" };
     juce::TextButton curveBtn_  { "Curve" };
     juce::TextButton labelsBtn_ { "Labels" };
+    juce::TextButton fitBtn_    { "Fit" };
 
     juce::Slider pitchShiftSlider_;
     juce::Slider formantShiftSlider_;
@@ -353,9 +377,16 @@ private:
 
 namespace {
 
-juce::Colour midiToVoviousColour(float midi, float deviation) {
+struct VoviousBlobColours {
+    juce::Colour top;
+    juce::Colour mid;
+    juce::Colour bottom;
+    juce::Colour solid;
+};
+
+VoviousBlobColours midiToVoviousColours(float midi, float exprIntensity) {
     const float pitchNorm = std::clamp((midi - 53.0f) / 17.0f, 0.0f, 1.0f);
-    const float exprShift = std::clamp(deviation, 0.0f, 1.0f) * 0.45f;
+    const float exprShift = std::clamp(exprIntensity, 0.0f, 1.0f) * 0.48f;
     const float t = std::clamp(pitchNorm * 0.62f + exprShift * 0.85f, 0.0f, 1.0f);
 
     struct Stop { float pos; float r, g, b; };
@@ -377,10 +408,21 @@ juce::Colour midiToVoviousColour(float midi, float deviation) {
             break;
         }
     }
-    return juce::Colour::fromRGB(
-        static_cast<juce::uint8>(std::clamp(r, 0.0f, 255.0f)),
-        static_cast<juce::uint8>(std::clamp(g, 0.0f, 255.0f)),
-        static_cast<juce::uint8>(std::clamp(b, 0.0f, 255.0f)));
+
+    auto mk = [](float cr, float cg, float cb, float alpha) {
+        return juce::Colour::fromRGBA(
+            static_cast<juce::uint8>(std::clamp(cr, 0.0f, 255.0f)),
+            static_cast<juce::uint8>(std::clamp(cg, 0.0f, 255.0f)),
+            static_cast<juce::uint8>(std::clamp(cb, 0.0f, 255.0f)),
+            static_cast<juce::uint8>(std::clamp(alpha * 255.0f, 0.0f, 255.0f)));
+    };
+
+    return {
+        mk(r + 18.0f, g + 12.0f, b + 14.0f, 0.93f),
+        mk(r,         g,         b,         0.96f),
+        mk(r - 22.0f, g,         b - 18.0f, 0.92f),
+        mk(r,         g,         b,         1.00f),
+    };
 }
 
 juce::String midiToNoteLabel(float midi) {
@@ -391,17 +433,125 @@ juce::String midiToNoteLabel(float midi) {
     return juce::String(kNotes[pc]) + juce::String(oct);
 }
 
+juce::String midiToLabelWithCents(float midi) {
+    const int cents = static_cast<int>(std::round((midi - std::round(midi)) * 100.0f));
+    juce::String s = midiToNoteLabel(midi);
+    if (cents != 0) {
+        s += (cents > 0 ? " +" : " ") + juce::String(cents);
+    }
+    return s;
+}
+
 } // namespace
+
+VoviousLookAndFeel::VoviousLookAndFeel() {
+    setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xfff4f4f5));
+    setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff232326));
+    setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xff3c3c42));
+}
+
+void VoviousLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                                          float sliderPos, float, float,
+                                          juce::Slider::SliderStyle, juce::Slider& slider) {
+    const float trackH = 4.0f;
+    const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
+    const float rx = static_cast<float>(x);
+    const float rw = static_cast<float>(width);
+
+    g.setColour(juce::Colour(0xff1b1b1e));
+    g.fillRoundedRectangle(rx, cy - trackH * 0.5f, rw, trackH, 2.0f);
+
+    const bool isBipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0;
+    const float zeroX = isBipolar ? static_cast<float>(slider.getPositionOfValue(0.0)) : rx;
+    const float fillStart = std::min(zeroX, sliderPos);
+    const float fillEnd = std::max(zeroX, sliderPos);
+    if (fillEnd > fillStart + 0.5f) {
+        juce::ColourGradient grad(juce::Colour(0xff6366f1), fillStart, cy,
+                                  juce::Colour(0xffc026d3), fillEnd, cy, false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(fillStart, cy - trackH * 0.5f, fillEnd - fillStart, trackH, 2.0f);
+    }
+
+    const float thumbR = 5.5f;
+    g.setColour(juce::Colour(0x40000000));
+    g.fillEllipse(sliderPos - thumbR, cy - thumbR + 1.0f, thumbR * 2.0f, thumbR * 2.0f);
+    g.setColour(slider.isMouseOverOrDragging() ? juce::Colour(0xffffffff) : juce::Colour(0xffe4e4e7));
+    g.fillEllipse(sliderPos - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f);
+    g.setColour(juce::Colour(0xff18181b));
+    g.drawEllipse(sliderPos - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f, 1.0f);
+}
+
+void VoviousLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button,
+                                              const juce::Colour&,
+                                              bool isHighlighted, bool isDown) {
+    auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
+    const bool on = button.getToggleState();
+
+    juce::Colour bg = on ? juce::Colour(0xff6d28d9)
+                         : (isDown ? juce::Colour(0xff1e1e22)
+                                   : (isHighlighted ? juce::Colour(0xff38383f) : juce::Colour(0xff2a2a2f)));
+    juce::Colour border = on ? juce::Colour(0xffa78bfa)
+                             : (isHighlighted ? juce::Colour(0xff52525b) : juce::Colour(0xff3f3f46));
+
+    g.setColour(bg);
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(border);
+    g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+}
+
+void VoviousLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
+                                          bool isHighlighted, bool) {
+    const auto bounds = button.getLocalBounds().toFloat();
+    const bool on = button.getToggleState();
+    const float boxH = 14.0f;
+    const float boxW = 26.0f;
+    const float by = (bounds.getHeight() - boxH) * 0.5f;
+    const juce::Rectangle<float> track(2.0f, by, boxW, boxH);
+
+    g.setColour(on ? juce::Colour(0xff7c3aed) : juce::Colour(0xff232327));
+    g.fillRoundedRectangle(track, boxH * 0.5f);
+    g.setColour(on ? juce::Colour(0xffa78bfa)
+                   : (isHighlighted ? juce::Colour(0xff71717a) : juce::Colour(0xff46464f)));
+    g.drawRoundedRectangle(track, boxH * 0.5f, 1.0f);
+
+    const float knobD = boxH - 4.0f;
+    const float kx = on ? (track.getRight() - knobD - 2.0f) : (track.getX() + 2.0f);
+    g.setColour(on ? juce::Colour(0xffffffff) : juce::Colour(0xffa1a1aa));
+    g.fillEllipse(kx, by + 2.0f, knobD, knobD);
+
+    g.setColour(on ? juce::Colour(0xfff4f4f5) : juce::Colour(0xffc4c4cc));
+    g.setFont(juce::FontOptions(10.5f, on ? juce::Font::bold : juce::Font::plain));
+    g.drawText(button.getButtonText(),
+               static_cast<int>(track.getRight() + 7.0f), 0,
+               static_cast<int>(bounds.getWidth() - track.getRight() - 8.0f),
+               static_cast<int>(bounds.getHeight()),
+               juce::Justification::centredLeft, true);
+}
+
+juce::Font VoviousLookAndFeel::getTextButtonFont(juce::TextButton&, int) {
+    return juce::Font(juce::FontOptions(10.5f, juce::Font::bold));
+}
+
+juce::Label* VoviousLookAndFeel::createSliderTextBox(juce::Slider& slider) {
+    auto* l = juce::LookAndFeel_V4::createSliderTextBox(slider);
+    l->setFont(juce::FontOptions(10.5f));
+    l->setJustificationType(juce::Justification::centred);
+    l->setBorderSize(juce::BorderSize<int>(1, 3, 1, 3));
+    return l;
+}
 
 LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProcessor& p)
     : AudioProcessorEditor(&p),
       AudioProcessorEditorARAExtension(&p),
       processor_(p) {
+    setLookAndFeel(&lnf_);
+
     styleToolButton(autoBtn_, false);
     styleToolButton(resetBtn_, false);
     styleToolButton(blobsBtn_, true);
     styleToolButton(curveBtn_, true);
     styleToolButton(labelsBtn_, true);
+    styleToolButton(fitBtn_, false);
 
     blobsBtn_.setToggleState(showBlobs_, juce::dontSendNotification);
     curveBtn_.setToggleState(showCurve_, juce::dontSendNotification);
@@ -429,6 +579,19 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     blobsBtn_.onClick = [this] { showBlobs_ = blobsBtn_.getToggleState(); repaint(); };
     curveBtn_.onClick = [this] { showCurve_ = curveBtn_.getToggleState(); repaint(); };
     labelsBtn_.onClick = [this] { showLabels_ = labelsBtn_.getToggleState(); repaint(); };
+    fitBtn_.onClick = [this] {
+        if (cachedData_.durationSec <= 0.1) return;
+        isFitAll_ = !isFitAll_;
+        if (isFitAll_) {
+            viewStartSec_ = 0.0;
+            viewSpanSec_ = cachedData_.durationSec;
+        } else {
+            viewSpanSec_ = std::clamp(cachedData_.durationSec, 3.5, 5.5);
+            viewStartSec_ = std::clamp(viewStartSec_, 0.0, std::max(0.0, cachedData_.durationSec - viewSpanSec_));
+        }
+        fitMidiRangeToNotes();
+        repaint();
+    };
 
     styleSlider(pitchShiftSlider_, " st");
     styleSlider(formantShiftSlider_, " st");
@@ -438,9 +601,6 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     styleSlider(vibratoKeepSlider_, " %");
 
     for (auto* toggle : { &formantLockToggle_, &bypassToggle_ }) {
-        toggle->setColour(juce::ToggleButton::textColourId, juce::Colour(0xffe4e4e7));
-        toggle->setColour(juce::ToggleButton::tickColourId, juce::Colour(0xfff97316));
-        toggle->setColour(juce::ToggleButton::tickDisabledColourId, juce::Colour(0xff52525b));
         addAndMakeVisible(*toggle);
     }
 
@@ -464,27 +624,18 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
 
 LuaTuningAudioProcessorEditor::~LuaTuningAudioProcessorEditor() {
     stopTimer();
+    setLookAndFeel(nullptr);
 }
 
 void LuaTuningAudioProcessorEditor::styleToolButton(juce::TextButton& btn, bool isToggle) {
     btn.setClickingTogglesState(isToggle);
-    btn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff252529));
-    btn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff6d28d9));
-    btn.setColour(juce::TextButton::textColourOffId, juce::Colour(0xffd4d4d8));
-    btn.setColour(juce::TextButton::textColourOnId, juce::Colour(0xffffffff));
     addAndMakeVisible(btn);
 }
 
 void LuaTuningAudioProcessorEditor::styleSlider(juce::Slider& slider, const juce::String& suffix) {
     slider.setSliderStyle(juce::Slider::LinearHorizontal);
-    slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 50, 18);
+    slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 17);
     slider.setTextValueSuffix(suffix);
-    slider.setColour(juce::Slider::backgroundColourId, juce::Colour(0xff1e1e21));
-    slider.setColour(juce::Slider::trackColourId, juce::Colour(0xff8b5cf6));
-    slider.setColour(juce::Slider::thumbColourId, juce::Colour(0xfff4f4f5));
-    slider.setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xfff4f4f5));
-    slider.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff232326));
-    slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xff3f3f46));
     addAndMakeVisible(slider);
 }
 
@@ -518,22 +669,31 @@ juce::ARAAudioSource* LuaTuningAudioProcessorEditor::getActiveAudioSource() cons
 
 void LuaTuningAudioProcessorEditor::fitMidiRangeToNotes() {
     if (cachedData_.notes.empty()) {
-        minMidi_ = 48.0f;
-        maxMidi_ = 74.0f;
+        minMidi_ = 52.0f;
+        maxMidi_ = 68.0f;
         return;
     }
-    float lo = 127.0f, hi = 0.0f;
+    std::vector<float> vals;
+    vals.reserve(cachedData_.notes.size());
     for (const auto& n : cachedData_.notes) {
-        lo = std::min(lo, std::min(n.originalMidi, n.targetMidi));
-        hi = std::max(hi, std::max(n.originalMidi, n.targetMidi));
+        if (!n.isUnvoiced) vals.push_back(n.targetMidi);
     }
-    minMidi_ = std::floor(lo) - 3.0f;
-    maxMidi_ = std::ceil(hi) + 3.0f;
-    if (maxMidi_ - minMidi_ < 14.0f) {
-        const float mid = 0.5f * (minMidi_ + maxMidi_);
-        minMidi_ = mid - 7.0f;
-        maxMidi_ = mid + 7.0f;
+    if (vals.empty()) {
+        minMidi_ = 52.0f;
+        maxMidi_ = 68.0f;
+        return;
     }
+
+    std::sort(vals.begin(), vals.end());
+    const size_t iLo = static_cast<size_t>(std::floor(static_cast<double>(vals.size() - 1) * 0.10));
+    const size_t iHi = static_cast<size_t>(std::ceil(static_cast<double>(vals.size() - 1) * 0.90));
+    const float pLo = vals[iLo];
+    const float pHi = vals[iHi];
+    const float mid = 0.5f * (pLo + pHi);
+    const float paddedSpan = std::clamp((pHi - pLo) + 5.0f, 12.0f, 18.0f);
+
+    minMidi_ = std::floor(mid - paddedSpan * 0.5f);
+    maxMidi_ = std::ceil(mid + paddedSpan * 0.5f);
 }
 
 void LuaTuningAudioProcessorEditor::refreshFromARA() {
@@ -557,8 +717,9 @@ void LuaTuningAudioProcessorEditor::refreshFromARA() {
         activeSourcePtr_ = src;
         cachedData_ = std::move(data);
         if (!cachedData_.notes.empty()) {
-            viewStartSec_ = 0.0;
-            viewSpanSec_ = std::clamp(cachedData_.durationSec, 3.0, 12.0);
+            viewStartSec_ = std::max(0.0, cachedData_.notes.front().startSec - 0.35);
+            viewSpanSec_ = std::clamp(cachedData_.durationSec, 3.5, 5.5);
+            isFitAll_ = false;
             fitMidiRangeToNotes();
         }
         repaint();
@@ -576,10 +737,10 @@ LuaTuningAudioProcessorEditor::LayoutMetrics LuaTuningAudioProcessorEditor::comp
     const int w = getWidth();
     const int h = getHeight();
     m.topBarH = 38;
-    m.rulerH = 22;
+    m.rulerH = 26;
     m.keyRailW = 48;
-    m.inspectorW = juce::jlimit(220, 260, w / 4);
-    m.minimapH = (h < 390) ? 34 : 44;
+    m.inspectorW = juce::jlimit(224, 262, w / 4);
+    m.minimapH = (h < 390) ? 42 : 54;
     m.gridX = m.keyRailW;
     m.gridY = m.topBarH + m.rulerH;
     m.gridW = juce::jmax(100, w - m.inspectorW - m.keyRailW);
@@ -616,7 +777,7 @@ int LuaTuningAudioProcessorEditor::hitTestNoteId(juce::Point<int> pos) const noe
         return -1;
 
     const float rowH = static_cast<float>(m.gridH) / std::max(1.0f, maxMidi_ - minMidi_);
-    const float halfH = std::max(7.0f, rowH * 0.46f);
+    const float halfH = std::max(9.0f, rowH * 0.54f);
     for (const auto& n : cachedData_.notes) {
         if (n.isUnvoiced) continue;
         const float x1 = timeToX(n.startSec, m);
@@ -720,8 +881,9 @@ void LuaTuningAudioProcessorEditor::mouseWheelMove(const juce::MouseEvent& e, co
     if (e.mods.isCtrlDown() || e.mods.isCommandDown()) {
         const float factor = (wheel.deltaY > 0.0f) ? 0.82f : 1.22f;
         viewSpanSec_ = std::clamp(viewSpanSec_ * factor, 1.5, std::max(4.0, cachedData_.durationSec));
+        isFitAll_ = (viewSpanSec_ >= cachedData_.durationSec * 0.96);
     } else {
-        const double delta = -(wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY) * viewSpanSec_ * 0.45;
+        const double delta = -(wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY) * viewSpanSec_ * 0.42;
         viewStartSec_ = std::clamp(viewStartSec_ + delta, 0.0, std::max(0.0, cachedData_.durationSec - viewSpanSec_));
     }
     repaint();
@@ -731,6 +893,7 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
     const int w = getWidth();
     const int h = getHeight();
     const auto m = computeMetrics();
+    const bool bypassOn = processor_.getAPVTS().getRawParameterValue("bypass")->load() > 0.5f;
 
     g.fillAll(juce::Colour(0xff28282b));
 
@@ -740,19 +903,19 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
     g.fillRect(0, m.topBarH - 1, w, 1);
 
     g.setColour(juce::Colour(0xfff4f4f5));
-    g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    g.setFont(juce::FontOptions(13.5f, juce::Font::bold));
     g.drawText(juce::String(juce::CharPointer_UTF8("L\\xE1\\xBB\\xAD" "aTuning v")) + luatuning::config::kPluginVersion,
-               14, 0, 150, m.topBarH, juce::Justification::left);
+               14, 0, 122, m.topBarH, juce::Justification::left);
 
     const bool araBound = processor_.isBoundToARA();
-    const int voicedCount = static_cast<int>(cachedData_.notes.size());
+    const int noteCount = static_cast<int>(cachedData_.notes.size());
     juce::String statusText;
     juce::Colour statusCol;
     if (!araBound) {
         statusText = "VST3 INSERT";
         statusCol = juce::Colour(0xfff97316);
-    } else if (voicedCount > 0) {
-        statusText = "ARA 2 LIVE | " + juce::String(voicedCount) + " notes";
+    } else if (noteCount > 0) {
+        statusText = "ARA 2 LIVE | " + juce::String(noteCount) + " notes";
         statusCol = juce::Colour(0xffa78bfa);
     } else if (araSampleAccessOk_) {
         statusText = "ARA 2 | READY";
@@ -761,18 +924,21 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
         statusText = "ARA 2 | WAIT AUDIO";
         statusCol = juce::Colour(0xfffbbf24);
     }
-    g.setColour(statusCol);
-    g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-    const int statusX = juce::jmax(136 + 5 * 50 + 6, w - m.inspectorW - 190);
-    const int statusW = juce::jmax(0, (w - m.inspectorW - 10) - statusX);
+    const int buttonsEnd = 136 + 6 * 50;
+    const int statusX = juce::jmax(buttonsEnd + 8, w - m.inspectorW - 190);
+    const int statusW = juce::jmax(0, (w - m.inspectorW - 12) - statusX);
     if (statusW > 48) {
+        g.setColour(statusCol);
+        g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
         g.drawText(statusText, statusX, 0, statusW, m.topBarH, juce::Justification::right);
     }
 
-    g.setColour(juce::Colour(0xff2c2c2f));
+    g.setColour(juce::Colour(0xff2d2d30));
     g.fillRect(0, m.topBarH, w - m.inspectorW, m.rulerH);
-    g.setColour(juce::Colour(0xff1c1c1f));
-    g.fillRect(0, m.gridY - 1, w - m.inspectorW, 1);
+    const float grooveY = static_cast<float>(m.gridY - 9);
+    g.setColour(juce::Colour(0xd918161a));
+    g.fillRoundedRectangle(static_cast<float>(m.gridX + 2), grooveY,
+                           static_cast<float>(std::max(0, m.gridW - 4)), 6.0f, 3.0f);
 
     const double secStep = (viewSpanSec_ <= 4.0) ? 0.5 : (viewSpanSec_ <= 10.0 ? 1.0 : 2.0);
     const double firstTick = std::floor(viewStartSec_ / secStep) * secStep;
@@ -781,13 +947,16 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
         if (t < 0.0) continue;
         const float x = timeToX(t, m);
         if (x < static_cast<float>(m.gridX) || x > static_cast<float>(m.gridX + m.gridW)) continue;
-        g.setColour(juce::Colour(0xff71717a));
-        g.drawText(juce::String(t, 1) + "s", static_cast<int>(x) + 3, m.topBarH, 42, m.rulerH, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0x28000000));
-        g.drawVerticalLine(static_cast<int>(x), static_cast<float>(m.topBarH), static_cast<float>(m.gridY + m.gridH));
+        const bool isWhole = std::abs(t - std::round(t)) < 0.01;
+        g.setColour(isWhole ? juce::Colour(0xfff1f5f9) : juce::Colour(0xff94a3b8));
+        g.drawText(juce::String(t, 1) + "s", static_cast<int>(x) + 3, m.topBarH, 42, 16, juce::Justification::centredLeft);
+        g.setColour(isWhole ? juce::Colour(0x55000000) : juce::Colour(0x18ffffff));
+        g.drawVerticalLine(static_cast<int>(x), static_cast<float>(m.gridY), static_cast<float>(m.gridY + m.gridH));
     }
+    g.setColour(juce::Colour(0x80000000));
+    g.fillRect(0, m.gridY - 1, w - m.inspectorW, 1);
 
-    g.setColour(juce::Colour(0xff2e2e31));
+    g.setColour(juce::Colour(0xff2c2c2f));
     g.fillRect(0, m.gridY, m.keyRailW, m.gridH);
 
     const int loMidi = static_cast<int>(std::floor(minMidi_));
@@ -796,99 +965,226 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
     for (int midi = loMidi; midi <= hiMidi; ++midi) {
         const int pc = ((midi % 12) + 12) % 12;
         const bool isBlack = (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10);
+        const bool isRoot = (pc == ((luatuning::config::kDefaultKeyRoot % 12) + 12) % 12);
         const float yCenter = midiToY(static_cast<float>(midi), m);
         const float yTop = yCenter - rowH * 0.5f;
 
-        g.setColour(isBlack ? juce::Colour(0xff2a2a2e) : juce::Colour(0xff343439));
+        g.setColour(isBlack ? juce::Colour(0xff27272b) : juce::Colour(0xff303035));
         g.fillRect(static_cast<float>(m.gridX), yTop, static_cast<float>(m.gridW), rowH);
-        g.setColour(juce::Colour(0xff212124));
+        g.setColour(juce::Colour(0x45000000));
         g.drawHorizontalLine(static_cast<int>(yTop), static_cast<float>(m.gridX), static_cast<float>(m.gridX + m.gridW));
 
-        if (rowH >= 8.5f || pc == 0 || pc == 5 || pc == 7) {
-            g.setColour(isBlack ? juce::Colour(0xff71717a) : juce::Colour(0xffc4c4cc));
-            g.setFont(juce::FontOptions(9.5f));
+        g.setColour(isBlack ? juce::Colour(0xff232327) : juce::Colour(0xff2e2e33));
+        g.fillRect(0.0f, yTop, static_cast<float>(m.keyRailW), rowH);
+        g.setColour(juce::Colour(0x55000000));
+        g.drawHorizontalLine(static_cast<int>(yTop), 0.0f, static_cast<float>(m.keyRailW));
+
+        if (rowH >= 10.0f || pc == 0 || isRoot) {
+            g.setColour(isRoot ? juce::Colour(0xfffb923c)
+                               : (pc == 0 ? juce::Colour(0xfff4f4f5) : juce::Colour(0xffcbd5e1)));
+            g.setFont(juce::FontOptions(rowH >= 14.0f ? 10.5f : 9.0f, (pc == 0 || isRoot) ? juce::Font::bold : juce::Font::plain));
             g.drawText(midiToNoteLabel(static_cast<float>(midi)),
-                       2, static_cast<int>(yTop), m.keyRailW - 6, static_cast<int>(std::max(10.0f, rowH)),
+                       4, static_cast<int>(yTop), m.keyRailW - 10, static_cast<int>(std::max(10.0f, rowH)),
                        juce::Justification::centredRight);
         }
     }
+    g.setColour(juce::Colour(0x75000000));
+    g.fillRect(m.keyRailW - 1, m.topBarH, 1, m.gridH + m.rulerH);
 
     g.saveState();
     g.reduceClipRegion(m.gridX, m.gridY, m.gridW, m.gridH);
 
-    if (!cachedData_.waveformPeaks.empty() && cachedData_.durationSec > 0.05) {
+    if (cachedData_.waveformPeaks.size() > 2 && cachedData_.durationSec > 0.05) {
         const int nPeaks = static_cast<int>(cachedData_.waveformPeaks.size());
         const float midY = static_cast<float>(m.gridY) + static_cast<float>(m.gridH) * 0.5f;
-        const float maxAmp = static_cast<float>(m.gridH) * 0.36f;
-        g.setColour(juce::Colour(0x22ffffff));
+        const float maxAmp = static_cast<float>(m.gridH) * 0.34f;
+        juce::Path wf;
+        bool started = false;
         for (int b = 0; b < nPeaks; ++b) {
-            const double t = (static_cast<double>(b) / static_cast<double>(nPeaks)) * cachedData_.durationSec;
+            const double t = (static_cast<double>(b) / static_cast<double>(nPeaks - 1)) * cachedData_.durationSec;
             const float x = timeToX(t, m);
-            if (x < static_cast<float>(m.gridX) - 2.0f || x > static_cast<float>(m.gridX + m.gridW) + 2.0f) continue;
+            if (x < static_cast<float>(m.gridX) - 10.0f || x > static_cast<float>(m.gridX + m.gridW) + 10.0f) continue;
             const float amp = cachedData_.waveformPeaks[static_cast<size_t>(b)] * maxAmp;
-            g.drawVerticalLine(static_cast<int>(x), midY - amp, midY + amp);
+            if (!started) { wf.startNewSubPath(x, midY - amp); started = true; }
+            else wf.lineTo(x, midY - amp);
+        }
+        if (started) {
+            for (int b = nPeaks - 1; b >= 0; --b) {
+                const double t = (static_cast<double>(b) / static_cast<double>(nPeaks - 1)) * cachedData_.durationSec;
+                const float x = timeToX(t, m);
+                if (x < static_cast<float>(m.gridX) - 10.0f || x > static_cast<float>(m.gridX + m.gridW) + 10.0f) continue;
+                const float amp = cachedData_.waveformPeaks[static_cast<size_t>(b)] * maxAmp;
+                wf.lineTo(x, midY + amp);
+            }
+            wf.closeSubPath();
+            g.setColour(juce::Colour(0x12ffffff));
+            g.fillPath(wf);
         }
     }
 
     if (!cachedData_.notes.empty()) {
-        juce::Path pitchLine;
-        bool startedLine = false;
-        const float blobH = std::clamp(rowH * 0.82f, 8.0f, 24.0f);
+        const float baseHalfH = std::max(8.5f, rowH * 0.56f);
+        float prevRightEdge = -1e9f;
 
         for (const auto& n : cachedData_.notes) {
+            if (n.isUnvoiced) continue;
             const float x1 = timeToX(n.startSec, m);
             const float x2 = timeToX(n.endSec, m);
-            if (x2 < static_cast<float>(m.gridX) || x1 > static_cast<float>(m.gridX + m.gridW)) continue;
-
             const float bw = std::max(8.0f, x2 - x1);
-            const float by = midiToY(n.targetMidi, m);
-            const float dev = std::abs(n.targetMidi - n.originalMidi);
-            const auto baseCol = midiToVoviousColour(n.targetMidi, dev);
-            const bool isSel = (n.id == selectedNoteId_);
-
-            if (showBlobs_) {
-                g.setColour(baseCol.withAlpha(isSel ? 0.98f : 0.86f));
-                g.fillRoundedRectangle(x1, by - blobH * 0.5f, bw, blobH, 5.0f);
-
-                g.setColour(isSel ? juce::Colour(0xfff97316) : baseCol.brighter(0.35f).withAlpha(0.65f));
-                g.drawRoundedRectangle(x1, by - blobH * 0.5f, bw, blobH, 5.0f, isSel ? 1.8f : 0.9f);
-
-                g.setColour(juce::Colour(0x45000000));
-                g.drawHorizontalLine(static_cast<int>(by), x1 + 3.0f, x1 + bw - 3.0f);
-
-                if (showLabels_ && bw >= 26.0f && blobH >= 11.0f) {
-                    g.setColour(juce::Colour(0xf2ffffff));
-                    g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
-                    g.drawText(midiToNoteLabel(n.targetMidi),
-                               static_cast<int>(x1) + 4, static_cast<int>(by - blobH * 0.5f),
-                               static_cast<int>(bw) - 6, static_cast<int>(blobH),
-                               juce::Justification::centredLeft);
-                }
+            if (x2 < static_cast<float>(m.gridX) - 20.0f || x1 > static_cast<float>(m.gridX + m.gridW) + 20.0f) {
+                prevRightEdge = x2;
+                continue;
             }
 
-            if (showCurve_ && !n.contour.empty()) {
-                const float shiftDelta = n.targetMidi - n.originalMidi;
+            const float displayMidi = bypassOn ? n.originalMidi : n.targetMidi;
+            const float yc = midiToY(displayMidi, m);
+            const double noteDur = std::max(0.02, n.endSec - n.startSec);
+            const bool isSel = (n.id == selectedNoteId_);
+            const bool isShortTransient = (noteDur < 0.18 || bw < 36.0f);
+
+            float rmsDev = 0.0f;
+            int vCount = 0;
+            for (const auto& pt : n.contour) {
+                if (!pt.voiced) continue;
+                const float d = pt.midiPitch - n.originalMidi;
+                rmsDev += d * d;
+                ++vCount;
+            }
+            if (vCount >= 2) rmsDev = std::sqrt(rmsDev / static_cast<float>(vCount));
+            const float exprIntensity = std::clamp(rmsDev * 2.1f + (noteDur < 0.16 ? 0.32f : 0.0f), 0.0f, 1.0f);
+            const auto col = midiToVoviousColours(displayMidi, exprIntensity);
+
+            if (!bypassOn && std::abs(n.targetMidi - n.originalMidi) > 0.08f) {
+                const float origY = midiToY(n.originalMidi, m);
+                g.setColour(juce::Colour(0x44ffffff));
+                float dashes[2] = { 3.0f, 3.0f };
+                g.drawDashedLine(juce::Line<float>(x1, origY, x1 + bw, origY), dashes, 2, 1.0f);
+            }
+
+            if (showBlobs_) {
+                const int samples = std::clamp(static_cast<int>(bw / 5.0f), 12, 48);
+                std::vector<juce::Point<float>> topPts;
+                std::vector<juce::Point<float>> botPts;
+                topPts.reserve(static_cast<size_t>(samples + 1));
+                botPts.reserve(static_cast<size_t>(samples + 1));
+                float minY = 1e9f, maxY = -1e9f;
+
+                for (int s = 0; s <= samples; ++s) {
+                    const float u = static_cast<float>(s) / static_cast<float>(samples);
+                    const float px = x1 + u * bw;
+
+                    float amp = 0.72f;
+                    float dev = 0.0f;
+                    if (n.contour.size() >= 2) {
+                        const float fIdx = u * static_cast<float>(n.contour.size() - 1);
+                        const size_t i0 = static_cast<size_t>(std::floor(fIdx));
+                        const size_t i1 = std::min(n.contour.size() - 1, i0 + 1);
+                        const float frac = fIdx - static_cast<float>(i0);
+                        const auto& p0 = n.contour[i0];
+                        const auto& p1 = n.contour[i1];
+                        amp = p0.rms + (p1.rms - p0.rms) * frac;
+                        if (p0.voiced && p1.voiced) {
+                            const float localMidi = p0.midiPitch + (p1.midiPitch - p0.midiPitch) * frac;
+                            dev = std::clamp(localMidi - n.originalMidi, -0.95f, 0.95f);
+                        } else if (p0.voiced) {
+                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.95f, 0.95f);
+                        }
+                    }
+
+                    const float yLocal = midiToY(displayMidi + dev, m);
+                    const float centerDist = std::abs(u - 0.5f) * 2.0f;
+                    const float flare = isShortTransient
+                                            ? (0.54f + 0.58f * std::pow(centerDist, 1.35f))
+                                            : (0.90f + 0.14f * amp);
+                    const float pad = std::max(4.2f, baseHalfH * flare);
+                    const float upperPeak = std::min(yc - pad, yLocal - std::max(3.2f, rowH * 0.16f));
+                    const float lowerPeak = std::max(yc + pad, yLocal + std::max(3.2f, rowH * 0.16f));
+                    const float ty = yc + (upperPeak - yc) * 0.92f;
+                    const float by = yc + (lowerPeak - yc) * 0.92f;
+                    topPts.push_back({ px, ty });
+                    botPts.push_back({ px, by });
+                    minY = std::min(minY, ty);
+                    maxY = std::max(maxY, by);
+                }
+
+                juce::Path blob;
+                blob.startNewSubPath(topPts.front());
+                for (size_t i = 1; i < topPts.size(); ++i) blob.lineTo(topPts[i]);
+                for (int i = static_cast<int>(botPts.size()) - 1; i >= 0; --i) blob.lineTo(botPts[static_cast<size_t>(i)]);
+                blob.closeSubPath();
+
+                if (bypassOn) {
+                    juce::ColourGradient grad(juce::Colour(0x8894a3b8), 0.0f, minY,
+                                              juce::Colour(0x7a52525b), 0.0f, maxY, false);
+                    g.setGradientFill(grad);
+                } else {
+                    juce::ColourGradient grad(col.top, 0.0f, minY, col.bottom, 0.0f, maxY, false);
+                    grad.addColour(0.5, col.mid);
+                    g.setGradientFill(grad);
+                }
+                g.fillPath(blob);
+
+                if (isSel) {
+                    g.setColour(juce::Colour(0x66ffffff));
+                    g.strokePath(blob, juce::PathStrokeType(3.4f));
+                    g.setColour(juce::Colour(0xffffffff));
+                    g.strokePath(blob, juce::PathStrokeType(1.6f));
+                } else {
+                    g.setColour(bypassOn ? juce::Colour(0x55cbd5e1) : juce::Colour(0x45000000));
+                    g.strokePath(blob, juce::PathStrokeType(0.9f));
+                }
+
+                if (std::abs(x1 - prevRightEdge) < 4.0f) {
+                    g.setColour(juce::Colour(0x60000000));
+                    g.drawVerticalLine(static_cast<int>(x1), minY + 1.0f, maxY - 1.0f);
+                }
+                prevRightEdge = x2;
+
+                g.setColour(juce::Colour(0x55000000));
+                g.drawHorizontalLine(static_cast<int>(yc), x1, x1 + bw);
+
+                if (showLabels_ && bw >= 32.0f) {
+                    const int labelY = std::max(m.gridY + 2, static_cast<int>(minY) - 14);
+                    g.setColour(juce::Colour(0xebffffff));
+                    g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+                    g.drawText(midiToLabelWithCents(displayMidi),
+                               static_cast<int>(x1) + 2, labelY,
+                               static_cast<int>(bw) + 12, 13,
+                               juce::Justification::centredLeft, false);
+                }
+            }
+        }
+
+        if (showCurve_) {
+            juce::Path pitchLine;
+            bool penDown = false;
+            double prevT = -10.0;
+            for (const auto& n : cachedData_.notes) {
+                const float shiftDelta = bypassOn ? 0.0f : (n.targetMidi - n.originalMidi);
                 for (const auto& pt : n.contour) {
-                    if (!pt.voiced) continue;
+                    if (!pt.voiced) { penDown = false; continue; }
+                    if (pt.timeSec - prevT > 0.095) penDown = false;
                     const float px = timeToX(pt.timeSec, m);
                     const float py = midiToY(pt.midiPitch + shiftDelta, m);
-                    if (!startedLine) {
+                    if (!penDown) {
                         pitchLine.startNewSubPath(px, py);
-                        startedLine = true;
+                        penDown = true;
                     } else {
                         pitchLine.lineTo(px, py);
                     }
+                    prevT = pt.timeSec;
                 }
             }
-        }
-
-        if (showCurve_ && startedLine) {
-            g.setColour(juce::Colour(0xeef4f4f5));
-            g.strokePath(pitchLine, juce::PathStrokeType(1.45f));
+            if (!pitchLine.isEmpty()) {
+                g.setColour(juce::Colour(0x30ffffff));
+                g.strokePath(pitchLine, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(juce::Colour(0xf8ffffff));
+                g.strokePath(pitchLine, juce::PathStrokeType(1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
         }
     } else {
         g.setColour(juce::Colour(0xffa1a1aa));
-        g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+        g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
         g.drawText(araBound
                        ? "Chon Audio Event vocal trong Cubase de tu dong phan tich YIN..."
                        : "Che do VST3 Insert (dung Audio -> Extensions -> LuaTuning cho ARA 2)",
@@ -898,50 +1194,98 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
 
     g.restoreState();
 
-    g.setColour(juce::Colour(0xff202023));
+    const float mmW = static_cast<float>(w - m.inspectorW);
+    g.setColour(juce::Colour(0xff262428));
     g.fillRect(0, m.minimapY, w - m.inspectorW, m.minimapH);
     g.setColour(juce::Colour(0xff111113));
     g.fillRect(0, m.minimapY, w - m.inspectorW, 1);
 
+    if (cachedData_.waveformPeaks.size() > 2 && cachedData_.durationSec > 0.05) {
+        const int nPeaks = static_cast<int>(cachedData_.waveformPeaks.size());
+        const float mmMidY = static_cast<float>(m.minimapY) + static_cast<float>(m.minimapH) * 0.5f;
+        const float mmAmp = static_cast<float>(m.minimapH) * 0.40f;
+        juce::Path mwf;
+        for (int b = 0; b < nPeaks; ++b) {
+            const float x = (static_cast<float>(b) / static_cast<float>(nPeaks - 1)) * mmW;
+            const float y = mmMidY - cachedData_.waveformPeaks[static_cast<size_t>(b)] * mmAmp;
+            if (b == 0) mwf.startNewSubPath(x, y);
+            else mwf.lineTo(x, y);
+        }
+        for (int b = nPeaks - 1; b >= 0; --b) {
+            const float x = (static_cast<float>(b) / static_cast<float>(nPeaks - 1)) * mmW;
+            const float y = mmMidY + cachedData_.waveformPeaks[static_cast<size_t>(b)] * mmAmp;
+            mwf.lineTo(x, y);
+        }
+        mwf.closeSubPath();
+        g.setColour(juce::Colour(0xff6c6b70));
+        g.fillPath(mwf);
+    }
+
     if (!cachedData_.notes.empty() && cachedData_.durationSec > 0.05) {
-        const float mmW = static_cast<float>(w - m.inspectorW);
         for (const auto& n : cachedData_.notes) {
+            if (n.isUnvoiced) continue;
             const float mx = static_cast<float>(n.startSec / cachedData_.durationSec) * mmW;
-            const float mw = std::max(2.0f, static_cast<float>((n.endSec - n.startSec) / cachedData_.durationSec) * mmW);
-            const float normP = std::clamp((maxMidi_ - n.targetMidi) / std::max(1.0f, maxMidi_ - minMidi_), 0.0f, 1.0f);
-            const float my = static_cast<float>(m.minimapY + 6) + normP * static_cast<float>(m.minimapH - 14);
-            g.setColour(midiToVoviousColour(n.targetMidi, 0.0f).withAlpha(0.85f));
-            g.fillRoundedRectangle(mx, my, mw, 3.5f, 1.5f);
+            const float mw = std::max(3.0f, static_cast<float>((n.endSec - n.startSec) / cachedData_.durationSec) * mmW);
+            const float displayMidi = bypassOn ? n.originalMidi : n.targetMidi;
+            const float normP = std::clamp((maxMidi_ - displayMidi) / std::max(1.0f, maxMidi_ - minMidi_), 0.0f, 1.0f);
+            const float my = static_cast<float>(m.minimapY + 6) + normP * static_cast<float>(m.minimapH - 12);
+            const float expr = (n.endSec - n.startSec < 0.18) ? 0.35f : 0.0f;
+            g.setColour(midiToVoviousColours(displayMidi, expr).solid);
+            g.fillRoundedRectangle(mx, my - 2.0f, mw, 4.0f, 2.0f);
         }
 
         const float vx = static_cast<float>(viewStartSec_ / cachedData_.durationSec) * mmW;
         const float vw = std::clamp(static_cast<float>(viewSpanSec_ / cachedData_.durationSec) * mmW, 18.0f, mmW);
-        g.setColour(juce::Colour(0xd0ffffff));
-        g.drawRoundedRectangle(vx, static_cast<float>(m.minimapY + 3), vw, static_cast<float>(m.minimapH - 6), 3.0f, 1.3f);
+        g.setColour(juce::Colour(0x0dffffff));
+        g.fillRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f);
+        g.setColour(juce::Colour(0xf0e8e6ec));
+        g.drawRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f, 1.8f);
     }
 
     const int ix = w - m.inspectorW;
-    g.setColour(juce::Colour(0xff303033));
+    g.setColour(juce::Colour(0xff2d2d30));
     g.fillRect(ix, m.topBarH, m.inspectorW, h - m.topBarH);
     g.setColour(juce::Colour(0xff121214));
     g.fillRect(ix, m.topBarH, 1, h - m.topBarH);
 
-    const int availH = h - m.topBarH - 12;
-    const float rowStep = std::clamp(static_cast<float>(availH - 64) / 6.0f, 34.0f, 46.0f);
-    const float startY = static_cast<float>(m.topBarH + 26);
+    const int compact = (h < 395) ? 1 : 0;
+    const int headerY = m.topBarH + (compact ? 6 : 10);
+    g.setColour(juce::Colour(0xff9ca3af));
+    g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+    g.drawText("SESSION", ix + 14, headerY, 80, 13, juce::Justification::left);
 
-    g.setColour(juce::Colour(0xffa1a1aa));
-    g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-    g.drawText("MAIN VOICE & MACROS (APVTS)", ix + 14, m.topBarH + 6, m.inspectorW - 28, 16, juce::Justification::left);
+    juce::String selInfo = juce::String(noteCount) + " notes";
+    for (const auto& n : cachedData_.notes) {
+        if (n.id == selectedNoteId_) {
+            selInfo = midiToLabelWithCents(n.targetMidi) + " sel";
+            break;
+        }
+    }
+    g.setColour(selectedNoteId_ >= 0 ? juce::Colour(0xffc4b5fd) : juce::Colour(0xffe4e4e7));
+    g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+    g.drawText(selInfo, ix + 90, headerY, m.inspectorW - 104, 13, juce::Justification::right);
+
+    const int sep1Y = headerY + (compact ? 16 : 20);
+    g.setColour(juce::Colour(0xff1c1c1f));
+    g.fillRect(ix + 12, sep1Y, m.inspectorW - 24, 1);
+
+    const int rowsTop = sep1Y + (compact ? 6 : 8);
+    const int availH = std::max(210, h - rowsTop - 36);
+    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 31.0f, 44.0f);
 
     static const char* kLabels[6] = {
         "Pitch Shift", "Formant Shift", "Correction", "Drift Smooth", "Transition", "Vibrato Keep"
     };
-    g.setColour(juce::Colour(0xffd4d4d8));
-    g.setFont(juce::FontOptions(10.5f));
+    g.setColour(juce::Colour(0xffcbd5e1));
+    g.setFont(juce::FontOptions(10.0f));
     for (int i = 0; i < 6; ++i) {
-        const int ly = static_cast<int>(startY + static_cast<float>(i) * rowStep);
-        g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 14, juce::Justification::left);
+        const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep);
+        if (i == 2) {
+            g.setColour(juce::Colour(0xff1c1c1f));
+            g.fillRect(ix + 12, ly - 3, m.inspectorW - 24, 1);
+            g.setColour(juce::Colour(0xffcbd5e1));
+        }
+        g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
     }
 }
 
@@ -955,30 +1299,33 @@ void LuaTuningAudioProcessorEditor::resized() {
     const int bh = 24;
     const int bw = 46;
     const int gap = 4;
-    for (auto* b : { &autoBtn_, &resetBtn_, &blobsBtn_, &curveBtn_, &labelsBtn_ }) {
+    for (auto* b : { &autoBtn_, &resetBtn_, &blobsBtn_, &curveBtn_, &labelsBtn_, &fitBtn_ }) {
         b->setBounds(bx, by, bw, bh);
         bx += bw + gap;
     }
 
+    const int compact = (h < 395) ? 1 : 0;
+    const int headerY = m.topBarH + (compact ? 6 : 10);
+    const int sep1Y = headerY + (compact ? 16 : 20);
+    const int rowsTop = sep1Y + (compact ? 6 : 8);
+    const int availH = std::max(210, h - rowsTop - 36);
+    const float rowStep = std::clamp(static_cast<float>(availH) / 6.0f, 31.0f, 44.0f);
+
     const int ix = w - m.inspectorW + 12;
     const int sw = m.inspectorW - 24;
-    const int availH = h - m.topBarH - 12;
-    const float rowStep = std::clamp(static_cast<float>(availH - 64) / 6.0f, 34.0f, 46.0f);
-    const float startY = static_cast<float>(m.topBarH + 26);
-
     juce::Slider* sliders[6] = {
         &pitchShiftSlider_, &formantShiftSlider_, &correctionSlider_,
         &driftSmoothSlider_, &transitionMsSlider_, &vibratoKeepSlider_
     };
     for (int i = 0; i < 6; ++i) {
-        const int sy = static_cast<int>(startY + static_cast<float>(i) * rowStep) + 14;
-        sliders[i]->setBounds(ix, sy, sw, 20);
+        const int sy = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep) + 12;
+        sliders[i]->setBounds(ix, sy, sw, 19);
     }
 
-    const int togglesY = static_cast<int>(startY + 6.0f * rowStep) + 4;
-    const int halfW = (sw - 6) / 2;
-    formantLockToggle_.setBounds(ix, togglesY, halfW + 14, 22);
-    bypassToggle_.setBounds(ix + halfW + 16, togglesY, halfW - 10, 22);
+    const int togglesY = static_cast<int>(static_cast<float>(rowsTop) + 6.0f * rowStep) + 4;
+    const int halfW = (sw - 4) / 2;
+    formantLockToggle_.setBounds(ix, togglesY, halfW + 16, 22);
+    bypassToggle_.setBounds(ix + halfW + 18, togglesY, halfW - 14, 22);
 }
 `;
 
@@ -1200,6 +1547,106 @@ private:
 
 namespace luatuning::dsp {
 
+namespace {
+
+float computeMedian(std::vector<float>& vals) {
+    if (vals.empty()) return 0.0f;
+    const size_t mid = vals.size() / 2;
+    std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid), vals.end());
+    float m = vals[mid];
+    if ((vals.size() % 2) == 0 && mid > 0) {
+        const auto prevMax = *std::max_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid));
+        m = 0.5f * (prevMax + m);
+    }
+    return m;
+}
+
+PitchFrame detectFrameYinEnhanced(std::span<const float> centeredFrame,
+                                  double sampleRate,
+                                  int frameSize,
+                                  float minFreqHz,
+                                  float maxFreqHz,
+                                  float yinThreshold,
+                                  bool hasPrevMidi,
+                                  float prevMidi,
+                                  double timeSec,
+                                  float rms) {
+    PitchFrame out;
+    out.timeSec = timeSec;
+    out.rms = rms;
+
+    const int half = frameSize / 2;
+    const int minTau = std::max(2, static_cast<int>(sampleRate / maxFreqHz));
+    const int maxTau = std::min(half - 2, static_cast<int>(sampleRate / minFreqHz));
+    if (maxTau <= minTau + 2) return out;
+
+    std::vector<float> cmnd(static_cast<size_t>(maxTau + 1), 1.0f);
+    float runningSum = 0.0f;
+    for (int tau = 1; tau <= maxTau; ++tau) {
+        float diff = 0.0f;
+        for (int i = 0; i < half; ++i) {
+            const float d = centeredFrame[static_cast<size_t>(i)] - centeredFrame[static_cast<size_t>(i + tau)];
+            diff += d * d;
+        }
+        runningSum += diff;
+        cmnd[static_cast<size_t>(tau)] = (runningSum > 1e-9f)
+                                             ? (diff * static_cast<float>(tau) / runningSum)
+                                             : 1.0f;
+    }
+
+    float bestScore = 1e9f;
+    float bestCmnd = 1.0f;
+    float bestMidi = 0.0f;
+    bool found = false;
+
+    for (int tau = minTau + 1; tau < maxTau - 1; ++tau) {
+        const float val = cmnd[static_cast<size_t>(tau)];
+        if (val < 0.36f && val <= cmnd[static_cast<size_t>(tau - 1)] && val <= cmnd[static_cast<size_t>(tau + 1)]) {
+            float betterTau = static_cast<float>(tau);
+            const float s0 = cmnd[static_cast<size_t>(tau - 1)];
+            const float s1 = val;
+            const float s2 = cmnd[static_cast<size_t>(tau + 1)];
+            const float denom = 2.0f * (s0 - 2.0f * s1 + s2);
+            if (std::abs(denom) > 1e-6f) {
+                betterTau += (s0 - s2) / denom;
+            }
+            if (betterTau <= 1.0f) continue;
+
+            const float freq = static_cast<float>(sampleRate) / betterTau;
+            const float midi = 69.0f + 12.0f * std::log2(freq / 440.0f);
+
+            float penalty = val;
+            if (val >= yinThreshold) penalty += 0.08f;
+            if (hasPrevMidi) {
+                const float dist = std::abs(midi - prevMidi);
+                if (dist > 9.0f && dist < 15.0f) {
+                    penalty += 0.14f;
+                } else if (dist < 4.0f) {
+                    penalty -= 0.04f;
+                }
+            }
+
+            if (penalty < bestScore) {
+                bestScore = penalty;
+                bestCmnd = val;
+                bestMidi = midi;
+                found = true;
+            }
+        }
+    }
+
+    if (!found) return out;
+    const float confidence = std::clamp(1.0f - bestCmnd, 0.0f, 1.0f);
+    if (confidence < 0.54f || bestMidi < 36.0f || bestMidi > 88.0f) return out;
+
+    out.midiPitch = bestMidi;
+    out.confidence = confidence;
+    out.voiced = true;
+    return out;
+}
+
+} // namespace
+
 PitchDetector::PitchDetector(double sampleRate, int frameSize, int hopSize)
     : sampleRate_(sampleRate), frameSize_(frameSize), hopSize_(hopSize) {}
 
@@ -1211,96 +1658,204 @@ PitchFrame PitchDetector::analyzeFrame(std::span<const float> monoFrame, double 
     if (monoFrame.size() < static_cast<size_t>(frameSize_)) return out;
 
     double energy = 0.0;
+    double mean = 0.0;
     int zeroCrossings = 0;
     for (int i = 0; i < frameSize_; ++i) {
         const float s = monoFrame[static_cast<size_t>(i)];
         energy += static_cast<double>(s) * s;
+        mean += static_cast<double>(s);
         if (i > 0 && ((s >= 0.0f) != (monoFrame[static_cast<size_t>(i - 1)] >= 0.0f)))
             ++zeroCrossings;
     }
 
     out.rms = std::sqrt(static_cast<float>(energy / frameSize_));
-    if (out.rms < 0.014f || static_cast<float>(zeroCrossings) / static_cast<float>(frameSize_) > 0.19f) {
-        out.voiced = false;
+    if (out.rms < 0.012f || static_cast<float>(zeroCrossings) / static_cast<float>(frameSize_) > 0.21f) {
         return out;
     }
 
-    const int half = frameSize_ / 2;
-    const int minTau = std::max(2, static_cast<int>(sampleRate_ / maxFreqHz_));
-    const int maxTau = std::min(half - 2, static_cast<int>(sampleRate_ / minFreqHz_));
-    if (maxTau <= minTau) return out;
-
-    std::vector<float> cmnd(static_cast<size_t>(maxTau + 1), 1.0f);
-    float runningSum = 0.0f;
-    for (int tau = 1; tau <= maxTau; ++tau) {
-        float diff = 0.0f;
-        for (int i = 0; i < half; ++i) {
-            const float d = monoFrame[static_cast<size_t>(i)] - monoFrame[static_cast<size_t>(i + tau)];
-            diff += d * d;
-        }
-        runningSum += diff;
-        cmnd[static_cast<size_t>(tau)] = (runningSum > 1e-9f) ? (diff * static_cast<float>(tau) / runningSum) : 1.0f;
+    const float dc = static_cast<float>(mean / frameSize_);
+    std::vector<float> centered(static_cast<size_t>(frameSize_));
+    for (int i = 0; i < frameSize_; ++i) {
+        centered[static_cast<size_t>(i)] = monoFrame[static_cast<size_t>(i)] - dc;
     }
 
-    int tauEst = -1;
-    for (int tau = minTau; tau < maxTau; ++tau) {
-        if (cmnd[static_cast<size_t>(tau)] < yinThreshold_) {
-            while (tau + 1 < maxTau && cmnd[static_cast<size_t>(tau + 1)] < cmnd[static_cast<size_t>(tau)]) ++tau;
-            tauEst = tau;
-            break;
-        }
-    }
-    if (tauEst < 0) return out;
-
-    float betterTau = static_cast<float>(tauEst);
-    if (tauEst > minTau && tauEst < maxTau) {
-        const float s0 = cmnd[static_cast<size_t>(tauEst - 1)];
-        const float s1 = cmnd[static_cast<size_t>(tauEst)];
-        const float s2 = cmnd[static_cast<size_t>(tauEst + 1)];
-        const float denom = 2.0f * (s0 - 2.0f * s1 + s2);
-        if (std::abs(denom) > 1e-6f) betterTau += (s0 - s2) / denom;
-    }
-
-    const float freqHz = static_cast<float>(sampleRate_) / betterTau;
-    out.midiPitch = 69.0f + 12.0f * std::log2(freqHz / 440.0f);
-    out.confidence = std::clamp(1.0f - cmnd[static_cast<size_t>(tauEst)], 0.0f, 1.0f);
-    out.voiced = out.confidence > 0.56f;
-    return out;
+    return detectFrameYinEnhanced(centered, sampleRate_, frameSize_, 72.0f, 1020.0f, 0.14f,
+                                  false, 0.0f, timeSec, out.rms);
 }
 
 std::vector<VocalNoteEvent> PitchDetector::segmentBuffer(std::span<const float> monoSamples) const {
     std::vector<VocalNoteEvent> notes;
     if (monoSamples.size() < static_cast<size_t>(frameSize_)) return notes;
+
     const int numFrames = static_cast<int>((monoSamples.size() - static_cast<size_t>(frameSize_)) / static_cast<size_t>(hopSize_));
+    if (numFrames <= 4) return notes;
+
+    std::vector<float> rmsList(static_cast<size_t>(numFrames), 0.0f);
+    std::vector<float> zcrList(static_cast<size_t>(numFrames), 0.0f);
+    float maxRms = 1e-6f;
+
+    for (int f = 0; f < numFrames; ++f) {
+        const size_t start = static_cast<size_t>(f * hopSize_);
+        double sumSq = 0.0;
+        int zc = 0;
+        float prev = monoSamples[start];
+        for (int i = 0; i < frameSize_; ++i) {
+            const float s = monoSamples[start + static_cast<size_t>(i)];
+            sumSq += static_cast<double>(s) * s;
+            if (i > 0 && ((s >= 0.0f) != (prev >= 0.0f))) ++zc;
+            prev = s;
+        }
+        const float rms = std::sqrt(static_cast<float>(sumSq / frameSize_));
+        rmsList[static_cast<size_t>(f)] = rms;
+        if (rms > maxRms) maxRms = rms;
+        zcrList[static_cast<size_t>(f)] = static_cast<float>(zc) / static_cast<float>(frameSize_);
+    }
+
+    const float silenceThreshold = std::max(0.012f, maxRms * 0.075f);
+
+    std::vector<PitchFrame> frames(static_cast<size_t>(numFrames));
+    std::vector<float> centered(static_cast<size_t>(frameSize_));
+    bool hasPrev = false;
+    float prevMidi = 0.0f;
+    int unvoicedGap = 0;
+
+    for (int f = 0; f < numFrames; ++f) {
+        const size_t start = static_cast<size_t>(f * hopSize_);
+        const double timeSec = static_cast<double>(start + static_cast<size_t>(frameSize_ / 2)) / sampleRate_;
+        const float rms = rmsList[static_cast<size_t>(f)];
+        const float normAmp = std::min(1.0f, rms / maxRms);
+        const float zcr = zcrList[static_cast<size_t>(f)];
+
+        if (rms < silenceThreshold || zcr > 0.21f) {
+            frames[static_cast<size_t>(f)] = { timeSec, 0.0f, normAmp, 0.0f, false };
+            if (++unvoicedGap > 18) hasPrev = false;
+            continue;
+        }
+
+        double mean = 0.0;
+        for (int i = 0; i < frameSize_; ++i) {
+            mean += static_cast<double>(monoSamples[start + static_cast<size_t>(i)]);
+        }
+        const float dc = static_cast<float>(mean / frameSize_);
+        for (int i = 0; i < frameSize_; ++i) {
+            centered[static_cast<size_t>(i)] = monoSamples[start + static_cast<size_t>(i)] - dc;
+        }
+
+        PitchFrame pf = detectFrameYinEnhanced(centered, sampleRate_, frameSize_, 72.0f, 1020.0f, 0.14f,
+                                               hasPrev, prevMidi, timeSec, normAmp);
+        frames[static_cast<size_t>(f)] = pf;
+        if (pf.voiced) {
+            hasPrev = true;
+            prevMidi = pf.midiPitch;
+            unvoicedGap = 0;
+        } else if (++unvoicedGap > 18) {
+            hasPrev = false;
+        }
+    }
+
+    std::vector<float> origMidis(static_cast<size_t>(numFrames), 0.0f);
+    for (int i = 0; i < numFrames; ++i) origMidis[static_cast<size_t>(i)] = frames[static_cast<size_t>(i)].midiPitch;
+    for (int i = 1; i < numFrames - 1; ++i) {
+        const auto& a = frames[static_cast<size_t>(i - 1)];
+        auto& b = frames[static_cast<size_t>(i)];
+        const auto& c = frames[static_cast<size_t>(i + 1)];
+        if (a.voiced && b.voiced && c.voiced) {
+            std::vector<float> tri = { origMidis[static_cast<size_t>(i - 1)],
+                                       origMidis[static_cast<size_t>(i)],
+                                       origMidis[static_cast<size_t>(i + 1)] };
+            const float m = computeMedian(tri);
+            if (std::abs(origMidis[static_cast<size_t>(i)] - m) > 0.65f) {
+                b.midiPitch = m;
+            } else {
+                b.midiPitch = origMidis[static_cast<size_t>(i - 1)] * 0.16f +
+                              origMidis[static_cast<size_t>(i)] * 0.68f +
+                              origMidis[static_cast<size_t>(i + 1)] * 0.16f;
+            }
+        } else if (b.voiced && !a.voiced && !c.voiced) {
+            b.voiced = false;
+            b.midiPitch = 0.0f;
+        }
+    }
+
+    const double hopSec = static_cast<double>(hopSize_) / sampleRate_;
     int nextId = 1;
-    std::vector<PitchFrame> active;
-    auto flush = [&]() {
-        if (active.size() >= 4) {
-            VocalNoteEvent ev;
-            ev.id = nextId++;
-            ev.startSec = active.front().timeSec;
-            ev.endSec = active.back().timeSec;
-            std::vector<float> pitches;
-            for (const auto& f : active) if (f.voiced) pitches.push_back(f.midiPitch);
-            if (!pitches.empty()) {
-                const auto mid = pitches.begin() + static_cast<std::ptrdiff_t>(pitches.size() / 2);
-                std::nth_element(pitches.begin(), mid, pitches.end());
-                ev.originalMidi = *mid;
-                ev.targetMidi = ev.originalMidi;
-                ev.contour = active;
-                notes.push_back(std::move(ev));
+    int i = 0;
+
+    while (i < numFrames) {
+        if (!frames[static_cast<size_t>(i)].voiced) {
+            ++i;
+            continue;
+        }
+
+        const int segStart = i;
+        std::vector<float> seedPitches;
+        seedPitches.push_back(frames[static_cast<size_t>(i)].midiPitch);
+        float runningMedian = frames[static_cast<size_t>(i)].midiPitch;
+        ++i;
+
+        while (i < numFrames) {
+            const auto& curr = frames[static_cast<size_t>(i)];
+            if (!curr.voiced) {
+                if (i + 4 < numFrames &&
+                    frames[static_cast<size_t>(i + 2)].voiced &&
+                    std::abs(frames[static_cast<size_t>(i + 2)].midiPitch - runningMedian) < 0.85f) {
+                    ++i;
+                    continue;
+                }
+                break;
+            }
+
+            const int segLen = i - segStart;
+            if (segLen > 8 && std::abs(curr.midiPitch - runningMedian) > 0.82f) {
+                const bool nextSustained =
+                    i + 2 < numFrames &&
+                    frames[static_cast<size_t>(i + 1)].voiced &&
+                    frames[static_cast<size_t>(i + 2)].voiced &&
+                    std::abs(frames[static_cast<size_t>(i + 1)].midiPitch - runningMedian) > 0.72f;
+                if (nextSustained) break;
+            }
+
+            seedPitches.push_back(curr.midiPitch);
+            if (segLen >= 4 && segLen <= 28) {
+                const size_t skip = std::min(static_cast<size_t>(4), seedPitches.size() - 1);
+                std::vector<float> tail(seedPitches.begin() + static_cast<std::ptrdiff_t>(skip), seedPitches.end());
+                runningMedian = computeMedian(tail);
+            }
+            ++i;
+        }
+
+        const int segEnd = i;
+        const double dur = static_cast<double>(segEnd - segStart) * hopSec;
+        std::vector<PitchFrame> slice;
+        std::vector<float> voicedPitches;
+        slice.reserve(static_cast<size_t>(segEnd - segStart));
+
+        for (int k = segStart; k < segEnd; ++k) {
+            slice.push_back(frames[static_cast<size_t>(k)]);
+            if (frames[static_cast<size_t>(k)].voiced) {
+                voicedPitches.push_back(frames[static_cast<size_t>(k)].midiPitch);
             }
         }
-        active.clear();
-    };
-    for (int f = 0; f < numFrames; ++f) {
-        const auto off = static_cast<size_t>(f * hopSize_);
-        const auto frame = analyzeFrame(monoSamples.subspan(off, static_cast<size_t>(frameSize_)), static_cast<double>(off) / sampleRate_);
-        if (!frame.voiced) { flush(); continue; }
-        if (!active.empty() && std::abs(frame.midiPitch - active.back().midiPitch) > 0.92f) flush();
-        active.push_back(frame);
+
+        if (dur >= 0.06 && voicedPitches.size() >= 6) {
+            std::sort(voicedPitches.begin(), voicedPitches.end());
+            const size_t trim = static_cast<size_t>(static_cast<float>(voicedPitches.size()) * 0.16f);
+            const size_t endIdx = std::max(trim + 1, voicedPitches.size() - trim);
+            std::vector<float> core(voicedPitches.begin() + static_cast<std::ptrdiff_t>(trim),
+                                    voicedPitches.begin() + static_cast<std::ptrdiff_t>(std::min(voicedPitches.size(), endIdx)));
+            const float origMidi = computeMedian(core);
+
+            VocalNoteEvent ev;
+            ev.id = nextId++;
+            ev.startSec = std::max(0.0, slice.front().timeSec - hopSec * 0.4);
+            ev.endSec = slice.back().timeSec + hopSec * 0.6;
+            ev.originalMidi = origMidi;
+            ev.targetMidi = origMidi;
+            ev.contour = std::move(slice);
+            notes.push_back(std::move(ev));
+        }
     }
-    flush();
+
     return notes;
 }
 

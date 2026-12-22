@@ -4,6 +4,27 @@
 #include "ARADocumentController.h"
 #include "PluginProcessor.h"
 
+class VoviousLookAndFeel : public juce::LookAndFeel_V4 {
+public:
+    VoviousLookAndFeel();
+
+    void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                          float sliderPos, float minSliderPos, float maxSliderPos,
+                          juce::Slider::SliderStyle style, juce::Slider& slider) override;
+
+    void drawButtonBackground(juce::Graphics& g, juce::Button& button,
+                              const juce::Colour& backgroundColour,
+                              bool shouldDrawButtonAsHighlighted,
+                              bool shouldDrawButtonAsDown) override;
+
+    void drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
+                          bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override;
+
+    juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    juce::Label* createSliderTextBox(juce::Slider& slider) override;
+};
+
 class VoxeraAudioProcessorEditor : public juce::AudioProcessorEditor,
                                    public juce::AudioProcessorEditorARAExtension,
                                    private juce::Timer {
@@ -30,15 +51,15 @@ private:
 
     struct LayoutMetrics {
         int topBarH = 38;
-        int rulerH = 22;
+        int rulerH = 26;
         int keyRailW = 48;
         int inspectorW = 248;
-        int minimapH = 44;
+        int minimapH = 54;
         int gridX = 48;
-        int gridY = 60;
+        int gridY = 64;
         int gridW = 500;
         int gridH = 280;
-        int minimapY = 340;
+        int minimapY = 344;
     };
     LayoutMetrics computeMetrics() const noexcept;
     int hitTestNoteId(juce::Point<int> pos) const noexcept;
@@ -49,6 +70,7 @@ private:
     void fitMidiRangeToNotes();
 
     VoxeraAudioProcessor& processor_;
+    VoviousLookAndFeel lnf_;
 
     // Real cached ARA data for smooth 60fps painting
     AnalyzedSourceData cachedData_;
@@ -59,10 +81,11 @@ private:
     bool showBlobs_ = true;
     bool showCurve_ = true;
     bool showLabels_ = true;
+    bool isFitAll_ = false;
     double viewStartSec_ = 0.0;
-    double viewSpanSec_ = 8.0;
-    float minMidi_ = 48.0f; // C3
-    float maxMidi_ = 74.0f; // D5
+    double viewSpanSec_ = 5.0;
+    float minMidi_ = 52.0f;
+    float maxMidi_ = 68.0f;
 
     // Note editing drag state
     int selectedNoteId_ = -1;
@@ -77,6 +100,7 @@ private:
     juce::TextButton blobsBtn_  { "Blobs" };
     juce::TextButton curveBtn_  { "Curve" };
     juce::TextButton labelsBtn_ { "Labels" };
+    juce::TextButton fitBtn_    { "Fit" };
 
     // Right inspector APVTS controls
     juce::Slider pitchShiftSlider_;
