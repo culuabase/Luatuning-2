@@ -88,6 +88,11 @@ public:
     AnalyzedSourceData copyAnalyzedSource(const juce::ARAAudioSource* src) const;
 
     void setNoteTargetMidi(const juce::ARAAudioSource* src, int noteId, float targetMidi);
+    void setNoteOverrides(const juce::ARAAudioSource* src,
+                          int noteId,
+                          float vibratoScale,
+                          float formantShiftSt,
+                          float gainDb);
     void applyAutoCorrection(const juce::ARAAudioSource* src,
                              float correctionAmount01,
                              int keyRoot = 0,
@@ -190,6 +195,10 @@ private:
     struct SavedNoteEdit {
         double startSec = 0.0;
         float targetMidi = 60.0f;
+        float vibratoScale = 1.0f;
+        float formantShiftSt = 0.0f;
+        float gainDb = 0.0f;
+        float driftFlatten = 0.0f;
     };
 
     struct SourceEntry {

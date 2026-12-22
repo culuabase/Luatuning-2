@@ -76,6 +76,8 @@ private:
     void nudgeSelectedNote(float deltaSemitones);
     void updateHistoryButtonStates();
     void updateInspectorTabVisibility();
+    void syncNoteInspectorControls();
+    void applyNoteOverridesFromUI();
     void applyNotesToControllerAndRender();
     int getKeyRoot() const noexcept;
     int getScaleMode() const noexcept;
@@ -137,7 +139,8 @@ private:
     float lastHMix_ = 0.35f;
     float lastHSpread_ = 0.65f;
     float lastHFormant_ = 0.0f;
-    int inspectorTab_ = 0; // 0 = Tune, 1 = Harmony
+    int inspectorTab_ = 0; // 0 = Tune, 1 = Harmony, 2 = Note
+    bool updatingNoteControls_ = false;
     bool draggingRuler_ = false;
 
     // View & navigation state
@@ -178,6 +181,7 @@ private:
     // Right inspector tab pills
     juce::TextButton tuneTabBtn_    { "Tune" };
     juce::TextButton harmonyTabBtn_ { "Harmony" };
+    juce::TextButton noteTabBtn_    { "Note" };
 
     // Right inspector APVTS controls (Tune tab)
     juce::Slider pitchShiftSlider_;
@@ -197,6 +201,12 @@ private:
     juce::Slider hMixSlider_;
     juce::Slider hSpreadSlider_;
     juce::Slider hFormantSlider_;
+
+    // Right inspector per-note override controls (Note tab, persisted in .cpr v2)
+    juce::Slider noteVibSlider_;
+    juce::Slider noteFormantSlider_;
+    juce::Slider noteGainSlider_;
+    juce::TextButton resetNoteBtn_ { "Reset Note" };
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;

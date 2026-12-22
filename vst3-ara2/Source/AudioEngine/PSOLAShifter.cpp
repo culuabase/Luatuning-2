@@ -133,8 +133,13 @@ void PSOLAShifter::renderRegion(const float* src,
 
         const float baseShiftSt = (n.targetMidi - n.originalMidi) + globalPitchShiftSt;
         const float totalFormant = n.formantShiftSt + globalFormantShiftSt;
+        const float noteDriftAmt = std::clamp(driftAmt + n.driftFlatten * (1.0f - driftAmt), 0.0f, 1.0f);
+        const float noteKeepSlow = 1.0f - noteDriftAmt * 0.90f;
+        const float noteVibAmt = std::clamp(vibAmt * n.vibratoScale, 0.0f, 1.5f);
+        const bool noteMacrosActive = macrosActive || (noteDriftAmt > 0.02f) || (std::abs(noteVibAmt - 1.0f) > 0.02f);
+
         const bool noteActive =
-            macrosActive ||
+            noteMacrosActive ||
             (std::abs(baseShiftSt) >= 0.02f) ||
             (std::abs(totalFormant) >= 0.05f) ||
             (std::abs(n.gainDb) >= 0.1f) ||
@@ -167,13 +172,13 @@ void PSOLAShifter::renderRegion(const float* src,
             const int local = i - sIdx;
             float shiftSt = baseShiftSt;
 
-            if (macrosActive && !n.contour.empty()) {
+            if (noteMacrosActive && !n.contour.empty()) {
                 const double tSec = regionStartSec + static_cast<double>(i) * invSr;
                 const float localOrig = sampleContourMidi(n, tSec);
                 const float rawDev = std::clamp(localOrig - n.originalMidi, -1.5f, 1.5f);
                 slowDev += slowAlpha * (rawDev - slowDev);
                 const float vibDev = rawDev - slowDev;
-                const float desiredDev = slowDev * keepSlow + vibDev * vibAmt;
+                const float desiredDev = slowDev * noteKeepSlow + vibDev * noteVibAmt;
                 shiftSt = (n.targetMidi + desiredDev - localOrig) + globalPitchShiftSt;
             }
 

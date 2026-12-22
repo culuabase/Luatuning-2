@@ -220,6 +220,10 @@ void VoxeraARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSourc
                 for (auto& n : entry.uiData.notes) {
                     if (std::abs(n.startSec - saved.startSec) < 0.08) {
                         n.targetMidi = std::clamp(saved.targetMidi, 36.0f, 88.0f);
+                        n.vibratoScale = std::clamp(saved.vibratoScale, 0.0f, 1.5f);
+                        n.formantShiftSt = std::clamp(saved.formantShiftSt, -6.0f, 6.0f);
+                        n.gainDb = std::clamp(saved.gainDb, -12.0f, 12.0f);
+                        n.driftFlatten = std::clamp(saved.driftFlatten, 0.0f, 1.0f);
                         break;
                     }
                 }
@@ -268,6 +272,24 @@ void VoxeraARADocumentController::setNoteTargetMidi(const juce::ARAAudioSource* 
     }
 }
 
+void VoxeraARADocumentController::setNoteOverrides(const juce::ARAAudioSource* src,
+                                                   int noteId,
+                                                   float vibratoScale,
+                                                   float formantShiftSt,
+                                                   float gainDb) {
+    std::scoped_lock lock(cacheMutex_);
+    auto it = analysisCache_.find(src);
+    if (it == analysisCache_.end()) return;
+    for (auto& n : it->second.uiData.notes) {
+        if (n.id == noteId) {
+            n.vibratoScale = std::clamp(vibratoScale, 0.0f, 1.5f);
+            n.formantShiftSt = std::clamp(formantShiftSt, -6.0f, 6.0f);
+            n.gainDb = std::clamp(gainDb, -12.0f, 12.0f);
+            break;
+        }
+    }
+}
+
 void VoxeraARADocumentController::applyAutoCorrection(const juce::ARAAudioSource* src,
                                                       float correctionAmount01,
                                                       int keyRoot,
@@ -289,6 +311,10 @@ void VoxeraARADocumentController::resetNotes(const juce::ARAAudioSource* src) {
     if (it == analysisCache_.end()) return;
     for (auto& n : it->second.uiData.notes) {
         n.targetMidi = n.originalMidi;
+        n.vibratoScale = 1.0f;
+        n.formantShiftSt = 0.0f;
+        n.gainDb = 0.0f;
+        n.driftFlatten = 0.0f;
     }
 }
 
@@ -552,7 +578,7 @@ bool VoxeraARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStrea
         const juce::int32 magic = input.readInt();
         if (magic != 0x4C545531) return true; // "LTU1"
         const juce::int32 version = input.readInt();
-        if (version != 1) return true;
+        if (version != 1 && version != 2) return true;
 
         const int sourceCount = std::clamp(input.readInt(), 0, 512);
         std::scoped_lock lock(cacheMutex_);
@@ -567,6 +593,12 @@ bool VoxeraARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStrea
                 SavedNoteEdit item;
                 item.startSec = input.readDouble();
                 item.targetMidi = std::clamp(input.readFloat(), 36.0f, 88.0f);
+                if (version >= 2 && !input.isExhausted()) {
+                    item.vibratoScale   = std::clamp(input.readFloat(), 0.0f, 1.5f);
+                    item.formantShiftSt = std::clamp(input.readFloat(), -6.0f, 6.0f);
+                    item.gainDb         = std::clamp(input.readFloat(), -12.0f, 12.0f);
+                    item.driftFlatten   = std::clamp(input.readFloat(), 0.0f, 1.0f);
+                }
                 edits.push_back(item);
             }
 
@@ -580,6 +612,10 @@ bool VoxeraARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStrea
                         for (auto& n : kv.second.uiData.notes) {
                             if (std::abs(n.startSec - saved.startSec) < 0.08) {
                                 n.targetMidi = saved.targetMidi;
+                                n.vibratoScale = saved.vibratoScale;
+                                n.formantShiftSt = saved.formantShiftSt;
+                                n.gainDb = saved.gainDb;
+                                n.driftFlatten = saved.driftFlatten;
                                 break;
                             }
                         }
@@ -613,8 +649,15 @@ bool VoxeraARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream& 
                 PackedSource ps;
                 ps.pid = kv.second.persistentId;
                 for (const auto& n : kv.second.uiData.notes) {
-                    if (!n.isUnvoiced && std::abs(n.targetMidi - n.originalMidi) > 0.005f) {
-                        ps.edits.push_back({ n.startSec, n.targetMidi });
+                    const bool modified = !n.isUnvoiced &&
+                                          (std::abs(n.targetMidi - n.originalMidi) > 0.005f ||
+                                           std::abs(n.vibratoScale - 1.0f) > 0.01f ||
+                                           std::abs(n.formantShiftSt) > 0.04f ||
+                                           std::abs(n.gainDb) > 0.08f ||
+                                           n.driftFlatten > 0.01f);
+                    if (modified) {
+                        ps.edits.push_back({ n.startSec, n.targetMidi, n.vibratoScale,
+                                             n.formantShiftSt, n.gainDb, n.driftFlatten });
                     }
                 }
                 if (!ps.edits.empty() && ps.pid.isNotEmpty()) {
@@ -624,7 +667,7 @@ bool VoxeraARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream& 
         }
 
         output.writeInt(0x4C545531); // "LTU1"
-        output.writeInt(1);          // schema v1
+        output.writeInt(2);          // schema v2 (includes per-note vibrato/formant/gain/drift)
         output.writeInt(static_cast<int>(packed.size()));
         for (const auto& ps : packed) {
             output.writeString(ps.pid);
@@ -632,6 +675,10 @@ bool VoxeraARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream& 
             for (const auto& ed : ps.edits) {
                 output.writeDouble(ed.startSec);
                 output.writeFloat(ed.targetMidi);
+                output.writeFloat(ed.vibratoScale);
+                output.writeFloat(ed.formantShiftSt);
+                output.writeFloat(ed.gainDb);
+                output.writeFloat(ed.driftFlatten);
             }
         }
         return true;
