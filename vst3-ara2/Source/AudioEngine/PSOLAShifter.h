@@ -17,7 +17,10 @@ public:
                       bool formantLock,
                       bool bypass,
                       float globalPitchShiftSt = 0.0f,
-                      float globalFormantShiftSt = 0.0f) const;
+                      float globalFormantShiftSt = 0.0f,
+                      float driftSmooth01 = 0.0f,
+                      float transitionMs = 65.0f,
+                      float vibratoKeep = 1.0f) const;
 
 private:
     double sampleRate_ = 44100.0;

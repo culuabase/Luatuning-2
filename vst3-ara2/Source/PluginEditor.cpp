@@ -257,6 +257,9 @@ VoxeraAudioProcessorEditor::VoxeraAudioProcessorEditor(VoxeraAudioProcessor& p)
     lastPitchShiftSt_ = apvts.getRawParameterValue("pitch_shift")->load();
     lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
     lastFormantLock_ = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    lastDriftSmooth_ = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    lastTransitionMs_ = apvts.getRawParameterValue("transition_ms")->load();
+    lastVibratoKeep_ = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
 
     setSize(1080, 480);
     setResizeLimits(720, 340, 2560, 1440);
@@ -387,10 +390,16 @@ void VoxeraAudioProcessorEditor::triggerReRenderNow() {
     const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
     const float fShift = apvts.getRawParameterValue("formant_shift")->load();
     const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    const float transMs = apvts.getRawParameterValue("transition_ms")->load();
+    const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     lastPitchShiftSt_ = pShift;
     lastFormantShiftSt_ = fShift;
     lastFormantLock_ = fLock;
-    ctrl->reRenderSource(src, pShift, fShift, fLock);
+    lastDriftSmooth_ = drift01;
+    lastTransitionMs_ = transMs;
+    lastVibratoKeep_ = vibKeep;
+    ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep);
 }
 
 void VoxeraAudioProcessorEditor::timerCallback() {
@@ -407,17 +416,29 @@ void VoxeraAudioProcessorEditor::timerCallback() {
         }
     }
 
-    // 2. Watch APVTS tuning controls to re-render ARA playback automatically
+    // 2. Watch all APVTS tuning macros to update both visual pitch curve & ARA playback
     auto& apvts = processor_.getAPVTS();
     const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
     const float fShift = apvts.getRawParameterValue("formant_shift")->load();
     const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    const float transMs = apvts.getRawParameterValue("transition_ms")->load();
+    const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
         std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
-        fLock != lastFormantLock_) {
+        fLock != lastFormantLock_ ||
+        std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
+        std::abs(transMs - lastTransitionMs_) > 0.8f ||
+        std::abs(vibKeep - lastVibratoKeep_) > 0.008f) {
+        const bool curveChanged = (std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
+                                   std::abs(vibKeep - lastVibratoKeep_) > 0.008f);
         lastPitchShiftSt_ = pShift;
         lastFormantShiftSt_ = fShift;
         lastFormantLock_ = fLock;
+        lastDriftSmooth_ = drift01;
+        lastTransitionMs_ = transMs;
+        lastVibratoKeep_ = vibKeep;
+        if (curveChanged) needsRepaint = true;
         scheduleReRender();
     }
 
@@ -614,6 +635,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     const int h = getHeight();
     const auto m = computeMetrics();
     const bool bypassOn = processor_.getAPVTS().getRawParameterValue("bypass")->load() > 0.5f;
+    const float keepFactor = bypassOn ? 1.0f : std::clamp(lastVibratoKeep_ * (1.0f - lastDriftSmooth_ * 0.72f), 0.0f, 1.5f);
 
     // 1. Matte Vovious charcoal base (#28282B)
     g.fillAll(juce::Colour(0xff28282b));
@@ -818,9 +840,9 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                         amp = p0.rms + (p1.rms - p0.rms) * frac;
                         if (p0.voiced && p1.voiced) {
                             const float localMidi = p0.midiPitch + (p1.midiPitch - p0.midiPitch) * frac;
-                            dev = std::clamp(localMidi - n.originalMidi, -0.85f, 0.85f);
+                            dev = std::clamp((localMidi - n.originalMidi) * keepFactor, -0.85f, 0.85f);
                         } else if (p0.voiced) {
-                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.85f, 0.85f);
+                            dev = std::clamp((p0.midiPitch - n.originalMidi) * keepFactor, -0.85f, 0.85f);
                         }
                     }
 
@@ -898,12 +920,15 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
             bool penDown = false;
             double prevT = -10.0;
             for (const auto& n : cachedData_.notes) {
-                const float shiftDelta = bypassOn ? 0.0f : (n.targetMidi - n.originalMidi);
+                const float displayMidi = bypassOn ? n.originalMidi : n.targetMidi;
                 for (const auto& pt : n.contour) {
                     if (!pt.voiced) { penDown = false; continue; }
                     if (pt.timeSec - prevT > 0.095) penDown = false;
+                    const float mVal = bypassOn
+                                           ? pt.midiPitch
+                                           : (displayMidi + (pt.midiPitch - n.originalMidi) * keepFactor);
                     const float px = timeToX(pt.timeSec, m);
-                    const float py = midiToY(pt.midiPitch + shiftDelta, m);
+                    const float py = midiToY(mVal, m);
                     if (!penDown) {
                         pitchLine.startNewSubPath(px, py);
                         penDown = true;
@@ -1019,7 +1044,11 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     juce::String selInfo = juce::String(noteCount) + " notes";
     for (const auto& n : cachedData_.notes) {
         if (n.id == selectedNoteId_) {
-            selInfo = midiToLabelWithCents(n.targetMidi) + " sel";
+            const float delta = n.targetMidi - n.originalMidi;
+            selInfo = midiToLabelWithCents(n.targetMidi);
+            if (std::abs(delta) >= 0.05f) {
+                selInfo += " (" + juce::String(delta > 0.0f ? "+" : "") + juce::String(delta, 1) + "st)";
+            }
             break;
         }
     }

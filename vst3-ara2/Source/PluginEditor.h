@@ -88,6 +88,9 @@ private:
     float lastPitchShiftSt_ = 0.0f;
     float lastFormantShiftSt_ = 0.0f;
     bool lastFormantLock_ = true;
+    float lastDriftSmooth_ = 0.38f;
+    float lastTransitionMs_ = 65.0f;
+    float lastVibratoKeep_ = 0.88f;
 
     // View & navigation state
     bool showBlobs_ = true;

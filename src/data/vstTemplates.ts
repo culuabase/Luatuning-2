@@ -347,6 +347,9 @@ private:
     float lastPitchShiftSt_ = 0.0f;
     float lastFormantShiftSt_ = 0.0f;
     bool lastFormantLock_ = true;
+    float lastDriftSmooth_ = 0.38f;
+    float lastTransitionMs_ = 65.0f;
+    float lastVibratoKeep_ = 0.88f;
 
     bool showBlobs_ = true;
     bool showCurve_ = true;
@@ -644,6 +647,9 @@ LuaTuningAudioProcessorEditor::LuaTuningAudioProcessorEditor(LuaTuningAudioProce
     lastPitchShiftSt_ = apvts.getRawParameterValue("pitch_shift")->load();
     lastFormantShiftSt_ = apvts.getRawParameterValue("formant_shift")->load();
     lastFormantLock_ = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    lastDriftSmooth_ = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    lastTransitionMs_ = apvts.getRawParameterValue("transition_ms")->load();
+    lastVibratoKeep_ = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
 
     setSize(1080, 480);
     setResizeLimits(720, 340, 2560, 1440);
@@ -773,10 +779,16 @@ void LuaTuningAudioProcessorEditor::triggerReRenderNow() {
     const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
     const float fShift = apvts.getRawParameterValue("formant_shift")->load();
     const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    const float transMs = apvts.getRawParameterValue("transition_ms")->load();
+    const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     lastPitchShiftSt_ = pShift;
     lastFormantShiftSt_ = fShift;
     lastFormantLock_ = fLock;
-    ctrl->reRenderSource(src, pShift, fShift, fLock);
+    lastDriftSmooth_ = drift01;
+    lastTransitionMs_ = transMs;
+    lastVibratoKeep_ = vibKeep;
+    ctrl->reRenderSource(src, pShift, fShift, fLock, drift01, transMs, vibKeep);
 }
 
 void LuaTuningAudioProcessorEditor::timerCallback() {
@@ -796,12 +808,24 @@ void LuaTuningAudioProcessorEditor::timerCallback() {
     const float pShift = apvts.getRawParameterValue("pitch_shift")->load();
     const float fShift = apvts.getRawParameterValue("formant_shift")->load();
     const bool fLock = apvts.getRawParameterValue("formant_lock")->load() > 0.5f;
+    const float drift01 = apvts.getRawParameterValue("drift_smooth")->load() / 100.0f;
+    const float transMs = apvts.getRawParameterValue("transition_ms")->load();
+    const float vibKeep = apvts.getRawParameterValue("vibrato_keep")->load() / 100.0f;
     if (std::abs(pShift - lastPitchShiftSt_) > 0.02f ||
         std::abs(fShift - lastFormantShiftSt_) > 0.02f ||
-        fLock != lastFormantLock_) {
+        fLock != lastFormantLock_ ||
+        std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
+        std::abs(transMs - lastTransitionMs_) > 0.8f ||
+        std::abs(vibKeep - lastVibratoKeep_) > 0.008f) {
+        const bool curveChanged = (std::abs(drift01 - lastDriftSmooth_) > 0.008f ||
+                                   std::abs(vibKeep - lastVibratoKeep_) > 0.008f);
         lastPitchShiftSt_ = pShift;
         lastFormantShiftSt_ = fShift;
         lastFormantLock_ = fLock;
+        lastDriftSmooth_ = drift01;
+        lastTransitionMs_ = transMs;
+        lastVibratoKeep_ = vibKeep;
+        if (curveChanged) needsRepaint = true;
         scheduleReRender();
     }
 
@@ -996,6 +1020,7 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
     const int h = getHeight();
     const auto m = computeMetrics();
     const bool bypassOn = processor_.getAPVTS().getRawParameterValue("bypass")->load() > 0.5f;
+    const float keepFactor = bypassOn ? 1.0f : std::clamp(lastVibratoKeep_ * (1.0f - lastDriftSmooth_ * 0.72f), 0.0f, 1.5f);
 
     g.fillAll(juce::Colour(0xff28282b));
 
@@ -1187,9 +1212,9 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
                         amp = p0.rms + (p1.rms - p0.rms) * frac;
                         if (p0.voiced && p1.voiced) {
                             const float localMidi = p0.midiPitch + (p1.midiPitch - p0.midiPitch) * frac;
-                            dev = std::clamp(localMidi - n.originalMidi, -0.85f, 0.85f);
+                            dev = std::clamp((localMidi - n.originalMidi) * keepFactor, -0.85f, 0.85f);
                         } else if (p0.voiced) {
-                            dev = std::clamp(p0.midiPitch - n.originalMidi, -0.85f, 0.85f);
+                            dev = std::clamp((p0.midiPitch - n.originalMidi) * keepFactor, -0.85f, 0.85f);
                         }
                     }
 
@@ -1262,12 +1287,15 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
             bool penDown = false;
             double prevT = -10.0;
             for (const auto& n : cachedData_.notes) {
-                const float shiftDelta = bypassOn ? 0.0f : (n.targetMidi - n.originalMidi);
+                const float displayMidi = bypassOn ? n.originalMidi : n.targetMidi;
                 for (const auto& pt : n.contour) {
                     if (!pt.voiced) { penDown = false; continue; }
                     if (pt.timeSec - prevT > 0.095) penDown = false;
+                    const float mVal = bypassOn
+                                           ? pt.midiPitch
+                                           : (displayMidi + (pt.midiPitch - n.originalMidi) * keepFactor);
                     const float px = timeToX(pt.timeSec, m);
-                    const float py = midiToY(pt.midiPitch + shiftDelta, m);
+                    const float py = midiToY(mVal, m);
                     if (!penDown) {
                         pitchLine.startNewSubPath(px, py);
                         penDown = true;
@@ -1378,7 +1406,11 @@ void LuaTuningAudioProcessorEditor::paint(juce::Graphics& g) {
     juce::String selInfo = juce::String(noteCount) + " notes";
     for (const auto& n : cachedData_.notes) {
         if (n.id == selectedNoteId_) {
-            selInfo = midiToLabelWithCents(n.targetMidi) + " sel";
+            const float delta = n.targetMidi - n.originalMidi;
+            selInfo = midiToLabelWithCents(n.targetMidi);
+            if (std::abs(delta) >= 0.05f) {
+                selInfo += " (" + juce::String(delta > 0.0f ? "+" : "") + juce::String(delta, 1) + "st)";
+            }
             break;
         }
     }
@@ -1527,7 +1559,10 @@ public:
     void reRenderSource(const juce::ARAAudioSource* src,
                         float globalPitchShiftSt,
                         float globalFormantShiftSt,
-                        bool formantLock);
+                        bool formantLock,
+                        float driftSmooth01 = 0.0f,
+                        float transitionMs = 65.0f,
+                        float vibratoKeep = 1.0f);
 
     bool tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
                                const float*& outDryPtr,
@@ -1549,12 +1584,19 @@ protected:
     juce::ARAPlaybackRenderer* doCreatePlaybackRenderer() noexcept override;
 
 private:
+    struct SavedNoteEdit {
+        double startSec = 0.0;
+        float targetMidi = 60.0f;
+    };
+
     struct SourceEntry {
         AnalyzedSourceData uiData;
         std::shared_ptr<const std::vector<float>> drySamples;
+        juce::String persistentId;
     };
 
     std::unordered_map<const juce::ARAAudioSource*, SourceEntry> analysisCache_;
+    std::unordered_map<std::string, std::vector<SavedNoteEdit>> pendingEdits_;
     mutable std::mutex cacheMutex_;
 
     std::unordered_map<const juce::ARAAudioSource*, RenderSnapshot> renderSnapshots_;
@@ -1749,8 +1791,26 @@ void LuaTuningARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSo
     entry.uiData.sampleRate = sr;
     entry.drySamples = dryVec;
 
+    const char* rawId = audioSource->getPersistentID();
+    entry.persistentId = (rawId != nullptr && rawId[0] != '\\0')
+                             ? juce::String::fromUTF8(rawId)
+                             : ("samples_" + juce::String(totalSamples));
+
     {
         std::scoped_lock lock(cacheMutex_);
+        const std::string key = entry.persistentId.toStdString();
+        auto ped = pendingEdits_.find(key);
+        if (ped != pendingEdits_.end()) {
+            for (const auto& saved : ped->second) {
+                for (auto& n : entry.uiData.notes) {
+                    if (std::abs(n.startSec - saved.startSec) < 0.08) {
+                        n.targetMidi = std::clamp(saved.targetMidi, 36.0f, 88.0f);
+                        break;
+                    }
+                }
+            }
+            pendingEdits_.erase(ped);
+        }
         analysisCache_[audioSource] = std::move(entry);
     }
 
@@ -1815,7 +1875,10 @@ void LuaTuningARADocumentController::resetNotes(const juce::ARAAudioSource* src)
 void LuaTuningARADocumentController::reRenderSource(const juce::ARAAudioSource* src,
                                                     float globalPitchShiftSt,
                                                     float globalFormantShiftSt,
-                                                    bool formantLock) {
+                                                    bool formantLock,
+                                                    float driftSmooth01,
+                                                    float transitionMs,
+                                                    float vibratoKeep) {
     if (src == nullptr) return;
     std::shared_ptr<const std::vector<float>> dry;
     std::vector<luatuning::dsp::VocalNoteEvent> notesCopy;
@@ -1842,7 +1905,10 @@ void LuaTuningARADocumentController::reRenderSource(const juce::ARAAudioSource* 
                          formantLock,
                          false,
                          globalPitchShiftSt,
-                         globalFormantShiftSt);
+                         globalFormantShiftSt,
+                         driftSmooth01,
+                         transitionMs,
+                         vibratoKeep);
 
     std::shared_ptr<const std::vector<float>> oldTuned;
     {
@@ -1894,14 +1960,95 @@ void LuaTuningARADocumentController::collectGarbageSnapshots() {
     }
 }
 
-bool LuaTuningARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStream&,
+bool LuaTuningARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStream& input,
                                                                 const juce::ARARestoreObjectsFilter*) noexcept {
-    return true;
+    try {
+        if (input.isExhausted()) return true;
+        const juce::int32 magic = input.readInt();
+        if (magic != 0x4C545531) return true;
+        const juce::int32 version = input.readInt();
+        if (version != 1) return true;
+
+        const int sourceCount = std::clamp(input.readInt(), 0, 512);
+        std::scoped_lock lock(cacheMutex_);
+        for (int s = 0; s < sourceCount; ++s) {
+            if (input.isExhausted()) break;
+            const juce::String pid = input.readString();
+            const int editCount = std::clamp(input.readInt(), 0, 8192);
+            std::vector<SavedNoteEdit> edits;
+            edits.reserve(static_cast<size_t>(editCount));
+            for (int e = 0; e < editCount; ++e) {
+                if (input.isExhausted()) break;
+                SavedNoteEdit item;
+                item.startSec = input.readDouble();
+                item.targetMidi = std::clamp(input.readFloat(), 36.0f, 88.0f);
+                edits.push_back(item);
+            }
+            if (pid.isEmpty() || edits.empty()) continue;
+
+            bool applied = false;
+            for (auto& kv : analysisCache_) {
+                if (kv.second.persistentId == pid) {
+                    for (const auto& saved : edits) {
+                        for (auto& n : kv.second.uiData.notes) {
+                            if (std::abs(n.startSec - saved.startSec) < 0.08) {
+                                n.targetMidi = saved.targetMidi;
+                                break;
+                            }
+                        }
+                    }
+                    applied = true;
+                    break;
+                }
+            }
+            if (!applied) {
+                pendingEdits_[pid.toStdString()] = std::move(edits);
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
-bool LuaTuningARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream&,
+bool LuaTuningARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream& output,
                                                             const juce::ARAStoreObjectsFilter*) noexcept {
-    return true;
+    try {
+        struct PackedSource {
+            juce::String pid;
+            std::vector<SavedNoteEdit> edits;
+        };
+        std::vector<PackedSource> packed;
+        {
+            std::scoped_lock lock(cacheMutex_);
+            for (const auto& kv : analysisCache_) {
+                PackedSource ps;
+                ps.pid = kv.second.persistentId;
+                for (const auto& n : kv.second.uiData.notes) {
+                    if (!n.isUnvoiced && std::abs(n.targetMidi - n.originalMidi) > 0.005f) {
+                        ps.edits.push_back({ n.startSec, n.targetMidi });
+                    }
+                }
+                if (!ps.edits.empty() && ps.pid.isNotEmpty()) {
+                    packed.push_back(std::move(ps));
+                }
+            }
+        }
+        output.writeInt(0x4C545531);
+        output.writeInt(1);
+        output.writeInt(static_cast<int>(packed.size()));
+        for (const auto& ps : packed) {
+            output.writeString(ps.pid);
+            output.writeInt(static_cast<int>(ps.edits.size()));
+            for (const auto& ed : ps.edits) {
+                output.writeDouble(ed.startSec);
+                output.writeFloat(ed.targetMidi);
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 juce::ARAPlaybackRenderer* LuaTuningARADocumentController::doCreatePlaybackRenderer() noexcept {
@@ -2304,7 +2451,10 @@ public:
                       bool formantLock,
                       bool bypass,
                       float globalPitchShiftSt = 0.0f,
-                      float globalFormantShiftSt = 0.0f) const;
+                      float globalFormantShiftSt = 0.0f,
+                      float driftSmooth01 = 0.0f,
+                      float transitionMs = 65.0f,
+                      float vibratoKeep = 1.0f) const;
 
 private:
     double sampleRate_ = 44100.0;
@@ -2321,19 +2471,49 @@ private:
 
 namespace luatuning::dsp {
 
-void PSOLAShifter::prepare(double sampleRate, int /*maxBlockSize*/) {
-    sampleRate_ = sampleRate;
-    grainSamples_ = std::max(512, static_cast<int>(sampleRate * 0.044));
+namespace {
+
+float sampleContourMidi(const VocalNoteEvent& n, double tSec) {
+    const auto& c = n.contour;
+    if (c.empty()) return n.originalMidi;
+    if (c.size() == 1) return c.front().voiced ? c.front().midiPitch : n.originalMidi;
+    if (tSec <= c.front().timeSec) return c.front().voiced ? c.front().midiPitch : n.originalMidi;
+    if (tSec >= c.back().timeSec) return c.back().voiced ? c.back().midiPitch : n.originalMidi;
+
+    size_t lo = 0;
+    size_t hi = c.size() - 1;
+    while (hi - lo > 1) {
+        const size_t mid = (lo + hi) / 2;
+        if (c[mid].timeSec <= tSec) lo = mid;
+        else hi = mid;
+    }
+    const auto& a = c[lo];
+    const auto& b = c[hi];
+    if (a.voiced && b.voiced) {
+        const double span = std::max(1e-6, b.timeSec - a.timeSec);
+        const float frac = static_cast<float>((tSec - a.timeSec) / span);
+        return a.midiPitch + (b.midiPitch - a.midiPitch) * frac;
+    }
+    if (a.voiced) return a.midiPitch;
+    if (b.voiced) return b.midiPitch;
+    return n.originalMidi;
 }
 
-void PSOLAShifter::reset() {}
-
-static inline float readLinear(const float* data, int len, double pos) {
+inline float readLinear(const float* data, int len, double pos) {
     if (pos < 0.0 || pos >= static_cast<double>(len - 1)) return 0.0f;
     const int i = static_cast<int>(pos);
     const float frac = static_cast<float>(pos - static_cast<double>(i));
     return data[i] + (data[i + 1] - data[i]) * frac;
 }
+
+} // namespace
+
+void PSOLAShifter::prepare(double sampleRate, int) {
+    sampleRate_ = (sampleRate > 0.0) ? sampleRate : 44100.0;
+    grainSamples_ = std::max(512, static_cast<int>(sampleRate_ * 0.044));
+}
+
+void PSOLAShifter::reset() {}
 
 void PSOLAShifter::renderRegion(const float* src,
                                 float* dst,
@@ -2343,10 +2523,17 @@ void PSOLAShifter::renderRegion(const float* src,
                                 bool formantLock,
                                 bool bypass,
                                 float globalPitchShiftSt,
-                                float globalFormantShiftSt) const {
+                                float globalFormantShiftSt,
+                                float driftSmooth01,
+                                float transitionMs,
+                                float vibratoKeep) const {
+    if (numSamples <= 0 || src == nullptr || dst == nullptr) return;
     std::memcpy(dst, src, static_cast<size_t>(numSamples) * sizeof(float));
     if (bypass) return;
+
     constexpr double kTwoPi = 6.28318530717958647692;
+    constexpr double kPi = 3.14159265358979323846;
+
     if (notes.empty()) {
         if (std::abs(globalPitchShiftSt) < 0.02f && std::abs(globalFormantShiftSt) < 0.05f) return;
         const double ratio = std::pow(2.0, static_cast<double>(globalPitchShiftSt) / 12.0);
@@ -2355,6 +2542,7 @@ void PSOLAShifter::renderRegion(const float* src,
         const float tilt = std::clamp(
             (formantLock ? (-globalPitchShiftSt * 0.015f) : 0.0f) + globalFormantShiftSt * 0.032f,
             -0.48f, 0.48f);
+
         double phase = 0.0;
         float lp = 0.0f;
         for (int i = 0; i < numSamples; ++i) {
@@ -2372,45 +2560,122 @@ void PSOLAShifter::renderRegion(const float* src,
         }
         return;
     }
-    for (const auto& n : notes) {
+
+    const float driftAmt = std::clamp(driftSmooth01, 0.0f, 1.0f);
+    const float vibAmt = std::clamp(vibratoKeep, 0.0f, 1.5f);
+    const float keepSlow = 1.0f - driftAmt * 0.90f;
+    const float transSec = std::clamp(transitionMs, 0.0f, 200.0f) * 0.001f;
+    const int transSamples = std::max(0, static_cast<int>(transSec * static_cast<float>(sampleRate_)));
+    const float slowAlpha = 1.0f - std::exp(-1.0f / static_cast<float>(std::max(1.0, sampleRate_ * 0.095)));
+    const bool macrosActive = (driftAmt > 0.02f) || (std::abs(vibAmt - 1.0f) > 0.02f);
+
+    double phase = 0.0;
+    float lp = 0.0f;
+    double prevNoteEndSec = -10.0;
+    float prevEndShiftSt = globalPitchShiftSt;
+
+    for (size_t ni = 0; ni < notes.size(); ++ni) {
+        const auto& n = notes[ni];
         const int sIdx = std::max(0, static_cast<int>((n.startSec - regionStartSec) * sampleRate_));
         const int eIdx = std::min(numSamples, static_cast<int>((n.endSec - regionStartSec) * sampleRate_));
         if (eIdx <= sIdx + 16) continue;
+
         if (n.isUnvoiced) {
             const float g = std::pow(10.0f, n.gainDb / 20.0f);
             for (int i = sIdx; i < eIdx; ++i) dst[i] = src[i] * g;
+            prevNoteEndSec = -10.0;
             continue;
         }
-        const float shiftSt = std::clamp(n.targetMidi - n.originalMidi + globalPitchShiftSt, -18.0f, 18.0f);
+
+        const bool touchesPrev = (n.startSec - prevNoteEndSec) < 0.085;
+        bool touchesNext = false;
+        if (ni + 1 < notes.size() && !notes[ni + 1].isUnvoiced) {
+            touchesNext = (notes[ni + 1].startSec - n.endSec) < 0.085;
+        }
+
+        const float baseShiftSt = (n.targetMidi - n.originalMidi) + globalPitchShiftSt;
         const float totalFormant = n.formantShiftSt + globalFormantShiftSt;
-        if (std::abs(shiftSt) < 0.02f && std::abs(totalFormant) < 0.05f && std::abs(n.gainDb) < 0.1f) continue;
-        const double ratio = std::pow(2.0, static_cast<double>(shiftSt) / 12.0);
-        const double rateDiff = std::abs(ratio - 1.0);
-        const float sign = (ratio >= 1.0) ? 1.0f : -1.0f;
+        const bool noteActive =
+            macrosActive ||
+            (std::abs(baseShiftSt) >= 0.02f) ||
+            (std::abs(totalFormant) >= 0.05f) ||
+            (std::abs(n.gainDb) >= 0.1f) ||
+            (touchesPrev && transSamples > 8 && std::abs(prevEndShiftSt - baseShiftSt) >= 0.05f);
+
+        if (!noteActive) {
+            prevNoteEndSec = n.endSec;
+            prevEndShiftSt = baseShiftSt;
+            continue;
+        }
+
+        if (!touchesPrev) phase = 0.0;
+
         const float gain = std::pow(10.0f, n.gainDb / 20.0f);
-        const float tilt = std::clamp(
-            (formantLock ? (-shiftSt * 0.015f) : 0.0f) + totalFormant * 0.032f,
-            -0.48f, 0.48f);
-        double phase = 0.0;
-        float lp = 0.0f;
-        const int fade = std::min((eIdx - sIdx) / 4, static_cast<int>(sampleRate_ * 0.010));
+        const int fadeIn = touchesPrev ? std::min((eIdx - sIdx) / 6, static_cast<int>(sampleRate_ * 0.002))
+                                       : std::min((eIdx - sIdx) / 4, static_cast<int>(sampleRate_ * 0.010));
+        const int fadeOut = touchesNext ? std::min((eIdx - sIdx) / 6, static_cast<int>(sampleRate_ * 0.002))
+                                        : std::min((eIdx - sIdx) / 4, static_cast<int>(sampleRate_ * 0.010));
+        const int noteLen = eIdx - sIdx;
+        const int glideSamples = touchesPrev ? std::min(transSamples, noteLen / 2) : 0;
+
+        float slowDev = 0.0f;
+        float lastShiftSt = baseShiftSt;
+        const double invSr = 1.0 / sampleRate_;
+        const double gLen = static_cast<double>(grainSamples_);
+
         for (int i = sIdx; i < eIdx; ++i) {
-            phase = std::fmod(phase + rateDiff, static_cast<double>(grainSamples_));
-            const double p1 = phase / static_cast<double>(grainSamples_);
+            const int local = i - sIdx;
+            float shiftSt = baseShiftSt;
+
+            if (macrosActive && !n.contour.empty()) {
+                const double tSec = regionStartSec + static_cast<double>(i) * invSr;
+                const float localOrig = sampleContourMidi(n, tSec);
+                const float rawDev = std::clamp(localOrig - n.originalMidi, -1.5f, 1.5f);
+                slowDev += slowAlpha * (rawDev - slowDev);
+                const float vibDev = rawDev - slowDev;
+                const float desiredDev = slowDev * keepSlow + vibDev * vibAmt;
+                shiftSt = (n.targetMidi + desiredDev - localOrig) + globalPitchShiftSt;
+            }
+
+            if (glideSamples > 0 && local < glideSamples) {
+                const float u = static_cast<float>(local) / static_cast<float>(glideSamples);
+                const float w = 0.5f - 0.5f * static_cast<float>(std::cos(kPi * static_cast<double>(u)));
+                shiftSt = prevEndShiftSt + (shiftSt - prevEndShiftSt) * w;
+            }
+
+            shiftSt = std::clamp(shiftSt, -18.0f, 18.0f);
+            lastShiftSt = shiftSt;
+
+            const double ratio = std::pow(2.0, static_cast<double>(shiftSt) / 12.0);
+            const double rateDiff = std::abs(ratio - 1.0);
+            const float sign = (ratio >= 1.0) ? 1.0f : -1.0f;
+            const float tilt = std::clamp(
+                (formantLock ? (-shiftSt * 0.015f) : 0.0f) + totalFormant * 0.032f,
+                -0.48f, 0.48f);
+
+            phase = std::fmod(phase + rateDiff, gLen);
+            const double p1 = phase / gLen;
             const double p2 = std::fmod(p1 + 0.5, 1.0);
+
             const float w1 = 0.5f - 0.5f * static_cast<float>(std::cos(kTwoPi * p1));
             const float w2 = 0.5f - 0.5f * static_cast<float>(std::cos(kTwoPi * p2));
-            const float v1 = readLinear(src, numSamples, static_cast<double>(i) + (p1 - 0.5) * static_cast<double>(grainSamples_) * static_cast<double>(sign));
-            const float v2 = readLinear(src, numSamples, static_cast<double>(i) + (p2 - 0.5) * static_cast<double>(grainSamples_) * static_cast<double>(sign));
-            float shifted = (rateDiff < 0.002) ? src[i] : (v1 * w1 + v2 * w2);
+
+            const float v1 = readLinear(src, numSamples, static_cast<double>(i) + (p1 - 0.5) * gLen * static_cast<double>(sign));
+            const float v2 = readLinear(src, numSamples, static_cast<double>(i) + (p2 - 0.5) * gLen * static_cast<double>(sign));
+            float shifted = (rateDiff < 0.0015) ? src[i] : (v1 * w1 + v2 * w2);
+
             const float hp = shifted - lp;
             lp = shifted * 0.7f + lp * 0.3f;
             shifted = (shifted + hp * tilt) * gain;
+
             float mix = 1.0f;
-            if (i - sIdx < fade) mix = static_cast<float>(i - sIdx) / static_cast<float>(std::max(1, fade));
-            else if (eIdx - i < fade) mix = static_cast<float>(eIdx - i) / static_cast<float>(std::max(1, fade));
+            if (local < fadeIn) mix = static_cast<float>(local) / static_cast<float>(std::max(1, fadeIn));
+            else if (eIdx - i < fadeOut) mix = static_cast<float>(eIdx - i) / static_cast<float>(std::max(1, fadeOut));
             dst[i] = src[i] * (1.0f - mix) + shifted * mix;
         }
+
+        prevNoteEndSec = n.endSec;
+        prevEndShiftSt = lastShiftSt;
     }
 }
 

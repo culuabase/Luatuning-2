@@ -191,8 +191,27 @@ void VoxeraARADocumentController::analyzeAudioSourceIfNeeded(juce::ARAAudioSourc
     entry.uiData.sampleRate = sr;
     entry.drySamples = dryVec;
 
+    const char* rawId = audioSource->getPersistentID();
+    entry.persistentId = (rawId != nullptr && rawId[0] != '\0')
+                             ? juce::String::fromUTF8(rawId)
+                             : ("samples_" + juce::String(totalSamples));
+
+    // Apply any restored Cubase .cpr note edits saved prior to analysis
     {
         std::scoped_lock lock(cacheMutex_);
+        const std::string key = entry.persistentId.toStdString();
+        auto ped = pendingEdits_.find(key);
+        if (ped != pendingEdits_.end()) {
+            for (const auto& saved : ped->second) {
+                for (auto& n : entry.uiData.notes) {
+                    if (std::abs(n.startSec - saved.startSec) < 0.08) {
+                        n.targetMidi = std::clamp(saved.targetMidi, 36.0f, 88.0f);
+                        break;
+                    }
+                }
+            }
+            pendingEdits_.erase(ped);
+        }
         analysisCache_[audioSource] = std::move(entry);
     }
 
@@ -258,7 +277,10 @@ void VoxeraARADocumentController::resetNotes(const juce::ARAAudioSource* src) {
 void VoxeraARADocumentController::reRenderSource(const juce::ARAAudioSource* src,
                                                  float globalPitchShiftSt,
                                                  float globalFormantShiftSt,
-                                                 bool formantLock) {
+                                                 bool formantLock,
+                                                 float driftSmooth01,
+                                                 float transitionMs,
+                                                 float vibratoKeep) {
     if (src == nullptr) return;
     std::shared_ptr<const std::vector<float>> dry;
     std::vector<voxera::dsp::VocalNoteEvent> notesCopy;
@@ -285,7 +307,10 @@ void VoxeraARADocumentController::reRenderSource(const juce::ARAAudioSource* src
                          formantLock,
                          false,
                          globalPitchShiftSt,
-                         globalFormantShiftSt);
+                         globalFormantShiftSt,
+                         driftSmooth01,
+                         transitionMs,
+                         vibratoKeep);
 
     std::shared_ptr<const std::vector<float>> oldTuned;
     {
@@ -338,14 +363,99 @@ void VoxeraARADocumentController::collectGarbageSnapshots() {
     // Freed safely on message thread outside locks
 }
 
-bool VoxeraARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStream&,
+bool VoxeraARADocumentController::doRestoreObjectsFromStream(juce::ARAInputStream& input,
                                                              const juce::ARARestoreObjectsFilter*) noexcept {
-    return true;
+    try {
+        if (input.isExhausted()) return true;
+        const juce::int32 magic = input.readInt();
+        if (magic != 0x4C545531) return true; // "LTU1"
+        const juce::int32 version = input.readInt();
+        if (version != 1) return true;
+
+        const int sourceCount = std::clamp(input.readInt(), 0, 512);
+        std::scoped_lock lock(cacheMutex_);
+        for (int s = 0; s < sourceCount; ++s) {
+            if (input.isExhausted()) break;
+            const juce::String pid = input.readString();
+            const int editCount = std::clamp(input.readInt(), 0, 8192);
+            std::vector<SavedNoteEdit> edits;
+            edits.reserve(static_cast<size_t>(editCount));
+            for (int e = 0; e < editCount; ++e) {
+                if (input.isExhausted()) break;
+                SavedNoteEdit item;
+                item.startSec = input.readDouble();
+                item.targetMidi = std::clamp(input.readFloat(), 36.0f, 88.0f);
+                edits.push_back(item);
+            }
+
+            if (pid.isEmpty() || edits.empty()) continue;
+
+            // Apply immediately if this source is already analyzed; otherwise queue in pendingEdits_
+            bool applied = false;
+            for (auto& kv : analysisCache_) {
+                if (kv.second.persistentId == pid) {
+                    for (const auto& saved : edits) {
+                        for (auto& n : kv.second.uiData.notes) {
+                            if (std::abs(n.startSec - saved.startSec) < 0.08) {
+                                n.targetMidi = saved.targetMidi;
+                                break;
+                            }
+                        }
+                    }
+                    applied = true;
+                    break;
+                }
+            }
+            if (!applied) {
+                pendingEdits_[pid.toStdString()] = std::move(edits);
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
-bool VoxeraARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream&,
+bool VoxeraARADocumentController::doStoreObjectsToStream(juce::ARAOutputStream& output,
                                                          const juce::ARAStoreObjectsFilter*) noexcept {
-    return true;
+    try {
+        struct PackedSource {
+            juce::String pid;
+            std::vector<SavedNoteEdit> edits;
+        };
+        std::vector<PackedSource> packed;
+
+        {
+            std::scoped_lock lock(cacheMutex_);
+            for (const auto& kv : analysisCache_) {
+                PackedSource ps;
+                ps.pid = kv.second.persistentId;
+                for (const auto& n : kv.second.uiData.notes) {
+                    if (!n.isUnvoiced && std::abs(n.targetMidi - n.originalMidi) > 0.005f) {
+                        ps.edits.push_back({ n.startSec, n.targetMidi });
+                    }
+                }
+                if (!ps.edits.empty() && ps.pid.isNotEmpty()) {
+                    packed.push_back(std::move(ps));
+                }
+            }
+        }
+
+        output.writeInt(0x4C545531); // "LTU1"
+        output.writeInt(1);          // schema v1
+        output.writeInt(static_cast<int>(packed.size()));
+        for (const auto& ps : packed) {
+            output.writeString(ps.pid);
+            output.writeInt(static_cast<int>(ps.edits.size()));
+            for (const auto& ed : ps.edits) {
+                output.writeDouble(ed.startSec);
+                output.writeFloat(ed.targetMidi);
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 juce::ARAPlaybackRenderer* VoxeraARADocumentController::doCreatePlaybackRenderer() noexcept {

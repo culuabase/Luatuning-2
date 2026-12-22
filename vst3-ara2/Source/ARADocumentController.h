@@ -76,7 +76,10 @@ public:
     void reRenderSource(const juce::ARAAudioSource* src,
                         float globalPitchShiftSt,
                         float globalFormantShiftSt,
-                        bool formantLock);
+                        bool formantLock,
+                        float driftSmooth01 = 0.0f,
+                        float transitionMs = 65.0f,
+                        float vibratoKeep = 1.0f);
 
     // Lightweight snapshot fetch for real-time audio thread (never allocates or blocks long)
     bool tryCopyRenderSnapshot(const juce::ARAAudioSource* src,
@@ -100,12 +103,19 @@ protected:
     juce::ARAPlaybackRenderer* doCreatePlaybackRenderer() noexcept override;
 
 private:
+    struct SavedNoteEdit {
+        double startSec = 0.0;
+        float targetMidi = 60.0f;
+    };
+
     struct SourceEntry {
         AnalyzedSourceData uiData;
         std::shared_ptr<const std::vector<float>> drySamples;
+        juce::String persistentId;
     };
 
     std::unordered_map<const juce::ARAAudioSource*, SourceEntry> analysisCache_;
+    std::unordered_map<std::string, std::vector<SavedNoteEdit>> pendingEdits_;
     mutable std::mutex cacheMutex_;
 
     std::unordered_map<const juce::ARAAudioSource*, RenderSnapshot> renderSnapshots_;
