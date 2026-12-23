@@ -1,8 +1,8 @@
 # LửaTuning — Project Handoff Guide (Continue from GitHub)
 
 - **Product Name:** LửaTuning (Next-gen Vocal Pitch Editor, AI Tuning & Cubase ARA 2 Plugin)
-- **Current Version: `v2.2.0`**
-- **Last Updated: `2026-12-22`**
+- **Current Version: `v2.2.1`**
+- **Last Updated: `2026-12-23`**
 - **Primary Language:** Vietnamese UI with standard pro-audio English terms (`Pitch`, `Formant`, `Vibrato`, `Drift`, `Sibilance`, `Cents`, `Scale`, `ARA 2`, `VST3`).
 
 > **Hướng dẫn cho tài khoản AI / Developer mới:** Khi người dùng gửi link GitHub của repo này, hãy đọc toàn bộ file `HANDOFF.md` này trước khi sửa code để tiếp tục đúng kiến trúc và phiên bản hiện tại — **không xây lại từ đầu**.
