@@ -13,20 +13,21 @@ struct VoviousBlobColours {
 };
 
 VoviousBlobColours midiToVoviousColours(float midi, float exprIntensity) {
-    const float pitchNorm = std::clamp((midi - 53.0f) / 17.0f, 0.0f, 1.0f);
-    const float exprShift = std::clamp(exprIntensity, 0.0f, 1.0f) * 0.48f;
-    const float t = std::clamp(pitchNorm * 0.62f + exprShift * 0.85f, 0.0f, 1.0f);
+    const float pitchNorm = std::clamp((midi - 52.0f) / 18.0f, 0.0f, 1.0f);
+    const float exprShift = std::clamp(exprIntensity, 0.0f, 1.0f) * 0.42f;
+    const float t = std::clamp(pitchNorm * 0.64f + exprShift * 0.80f, 0.0f, 1.0f);
 
+    // Authentic luminous Vovious spectrum: electric blue -> iris -> orchid -> rose-magenta -> coral-crimson
     struct Stop { float pos; float r, g, b; };
     static const Stop kStops[5] = {
-        { 0.00f,  62.0f, 0.0f, 255.0f }, // electric blue-indigo
-        { 0.32f,  92.0f, 0.0f, 240.0f }, // vivid blue-violet
-        { 0.58f, 146.0f, 0.0f, 198.0f }, // royal purple
-        { 0.80f, 206.0f, 0.0f, 134.0f }, // hot magenta
-        { 1.00f, 242.0f, 0.0f,  66.0f }, // vivid crimson-pink
+        { 0.00f,  74.0f,  86.0f, 246.0f }, // electric indigo-blue
+        { 0.28f, 114.0f,  76.0f, 238.0f }, // luminous iris violet
+        { 0.56f, 166.0f,  68.0f, 214.0f }, // rich orchid purple
+        { 0.80f, 224.0f,  70.0f, 152.0f }, // glowing rose magenta
+        { 1.00f, 244.0f,  84.0f,  98.0f }, // vivid coral crimson
     };
 
-    float r = 146.0f, g = 0.0f, b = 198.0f;
+    float r = 166.0f, g = 68.0f, b = 214.0f;
     for (int i = 0; i < 4; ++i) {
         if (t >= kStops[i].pos && t <= kStops[i + 1].pos) {
             const float u = (t - kStops[i].pos) / std::max(1e-5f, kStops[i + 1].pos - kStops[i].pos);
@@ -46,10 +47,10 @@ VoviousBlobColours midiToVoviousColours(float midi, float exprIntensity) {
     };
 
     return {
-        mk(r + 18.0f, g + 12.0f, b + 14.0f, 0.93f),
-        mk(r,         g,         b,         0.96f),
-        mk(r - 22.0f, g,         b - 18.0f, 0.92f),
-        mk(r,         g,         b,         1.00f),
+        mk(r + 30.0f, g + 26.0f, b + 20.0f, 0.86f), // airy luminous top edge
+        mk(r,         g,         b,         0.84f), // saturated translucent core
+        mk(r - 24.0f, g - 18.0f, b - 20.0f, 0.88f), // grounded lower depth
+        mk(r + 8.0f,  g + 8.0f,  b + 8.0f,  1.00f), // minimap solid dot
     };
 }
 
@@ -103,35 +104,46 @@ VoviousLookAndFeel::VoviousLookAndFeel() {
 void VoviousLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
                                           float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
                                           juce::Slider::SliderStyle, juce::Slider& slider) {
-    const float trackH = 4.0f;
+    const float trackH = 3.5f;
     const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
     const float rx = static_cast<float>(x);
     const float rw = static_cast<float>(width);
 
-    // Recessed track
-    g.setColour(juce::Colour(0xff1b1b1e));
-    g.fillRoundedRectangle(rx, cy - trackH * 0.5f, rw, trackH, 2.0f);
+    // Recessed warm-graphite slider groove
+    g.setColour(juce::Colour(0xff17161a));
+    g.fillRoundedRectangle(rx, cy - trackH * 0.5f, rw, trackH, 1.75f);
+    g.setColour(juce::Colour(0x18ffffff));
+    g.drawHorizontalLine(static_cast<int>(cy + trackH * 0.5f), rx, rx + rw);
 
-    // Active violet fill (center-bipolar for Pitch/Formant shift sliders)
+    // Bipolar center zero tick mark
     const bool isBipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0;
     const float zeroX = isBipolar ? static_cast<float>(slider.getPositionOfValue(0.0)) : rx;
+    if (isBipolar) {
+        g.setColour(juce::Colour(0x55e4e4e7));
+        g.fillRect(zeroX - 0.5f, cy - 5.5f, 1.0f, 11.0f);
+    }
+
+    // Active iris-to-orchid gradient fill
     const float fillStart = std::min(zeroX, sliderPos);
     const float fillEnd = std::max(zeroX, sliderPos);
     if (fillEnd > fillStart + 0.5f) {
         juce::ColourGradient grad(juce::Colour(0xff6366f1), fillStart, cy,
-                                  juce::Colour(0xffc026d3), fillEnd, cy, false);
+                                  juce::Colour(0xffd946ef), fillEnd, cy, false);
         g.setGradientFill(grad);
-        g.fillRoundedRectangle(fillStart, cy - trackH * 0.5f, fillEnd - fillStart, trackH, 2.0f);
+        g.fillRoundedRectangle(fillStart, cy - trackH * 0.5f, fillEnd - fillStart, trackH, 1.75f);
     }
 
-    // Crisp flat thumb
-    const float thumbR = 5.5f;
-    g.setColour(juce::Colour(0x40000000));
-    g.fillEllipse(sliderPos - thumbR, cy - thumbR + 1.0f, thumbR * 2.0f, thumbR * 2.0f);
-    g.setColour(slider.isMouseOverOrDragging() ? juce::Colour(0xffffffff) : juce::Colour(0xffe4e4e7));
+    // Crisp Vovious brushed knob cap
+    const float thumbR = slider.isMouseOverOrDragging() ? 5.8f : 5.2f;
+    g.setColour(juce::Colour(0x66000000));
+    g.fillEllipse(sliderPos - thumbR, cy - thumbR + 1.2f, thumbR * 2.0f, thumbR * 2.0f);
+    juce::ColourGradient cap(slider.isMouseOverOrDragging() ? juce::Colour(0xffffffff) : juce::Colour(0xfff4f4f6),
+                             sliderPos, cy - thumbR,
+                             juce::Colour(0xffbcbcc6), sliderPos, cy + thumbR, false);
+    g.setGradientFill(cap);
     g.fillEllipse(sliderPos - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f);
-    g.setColour(juce::Colour(0xff18181b));
-    g.drawEllipse(sliderPos - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f, 1.0f);
+    g.setColour(juce::Colour(0xff18171c));
+    g.drawEllipse(sliderPos - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f, 0.9f);
 }
 
 void VoviousLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button,
@@ -141,18 +153,27 @@ void VoviousLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b
     const bool on = button.getToggleState();
     const bool enabled = button.isEnabled();
 
-    juce::Colour bg = !enabled ? juce::Colour(0xff232327)
-                               : (on ? juce::Colour(0xff6d28d9)
-                                     : (isDown ? juce::Colour(0xff1e1e22)
-                                               : (isHighlighted ? juce::Colour(0xff38383f) : juce::Colour(0xff2a2a2f))));
-    juce::Colour border = !enabled ? juce::Colour(0xff303036)
-                                   : (on ? juce::Colour(0xffa78bfa)
-                                         : (isHighlighted ? juce::Colour(0xff52525b) : juce::Colour(0xff3f3f46)));
+    if (on) {
+        juce::ColourGradient grad(juce::Colour(0xff7c3aed), bounds.getX(), bounds.getY(),
+                                  juce::Colour(0xff5b21b6), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(bounds, 4.0f);
+        g.setColour(juce::Colour(0xffc4b5fd).withAlpha(0.75f));
+        g.drawRoundedRectangle(bounds, 4.0f, 0.9f);
+        return;
+    }
+
+    // Calm flat-matte buttons inside recessed Vovious capsule tracks
+    juce::Colour bg = !enabled ? juce::Colour(0x00000000)
+                               : (isDown ? juce::Colour(0xff18171b)
+                                         : (isHighlighted ? juce::Colour(0xff3c3a42) : juce::Colour(0xff2c2a30)));
+    juce::Colour border = !enabled ? juce::Colour(0x18ffffff)
+                                   : (isHighlighted ? juce::Colour(0x45ffffff) : juce::Colour(0x20ffffff));
 
     g.setColour(bg);
-    g.fillRoundedRectangle(bounds, 4.0f);
+    g.fillRoundedRectangle(bounds, 3.8f);
     g.setColour(border);
-    g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+    g.drawRoundedRectangle(bounds, 3.8f, 0.85f);
 }
 
 void VoviousLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
@@ -1204,7 +1225,16 @@ void VoxeraAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
         keyHover = static_cast<int>(std::round(yToMidi(static_cast<float>(pos.y), m)));
     }
 
-    if (hit >= 0) {
+    int hudHover = -1;
+    if (noteHudNoteId_ >= 0 && noteHudRect_.contains(pos.toFloat())) {
+        const float relX = static_cast<float>(pos.x) - noteHudRect_.getX();
+        const float segW = noteHudRect_.getWidth() / 3.0f;
+        hudHover = std::clamp(static_cast<int>(relX / std::max(1.0f, segW)), 0, 2);
+    }
+
+    if (hudHover >= 0) {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    } else if (hit >= 0) {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     } else if (pos.y >= m.minimapY && pos.x < m.gridX + m.gridW) {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
@@ -1212,17 +1242,19 @@ void VoxeraAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
         setMouseCursor(juce::MouseCursor::NormalCursor);
     }
 
-    if (hit != hoveredNoteId_ || keyHover != hoveredMidiKey_) {
+    if (hit != hoveredNoteId_ || keyHover != hoveredMidiKey_ || hudHover != hoveredHudBtn_) {
         hoveredNoteId_ = hit;
         hoveredMidiKey_ = keyHover;
+        hoveredHudBtn_ = hudHover;
         repaint();
     }
 }
 
 void VoxeraAudioProcessorEditor::mouseExit(const juce::MouseEvent&) {
-    if (hoveredNoteId_ != -1 || hoveredMidiKey_ != -1) {
+    if (hoveredNoteId_ != -1 || hoveredMidiKey_ != -1 || hoveredHudBtn_ != -1) {
         hoveredNoteId_ = -1;
         hoveredMidiKey_ = -1;
+        hoveredHudBtn_ = -1;
         repaint();
     }
 }
@@ -1231,6 +1263,33 @@ void VoxeraAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
     grabKeyboardFocus();
     const auto m = computeMetrics();
     const auto pos = e.getPosition();
+
+    // Floating selected-note quick HUD click handling (Snap | Flat | Rst)
+    if (noteHudNoteId_ >= 0 && noteHudNoteId_ == selectedNoteId_ && noteHudRect_.contains(pos.toFloat())) {
+        const float relX = static_cast<float>(pos.x) - noteHudRect_.getX();
+        const int btn = std::clamp(static_cast<int>(relX / std::max(1.0f, noteHudRect_.getWidth() / 3.0f)), 0, 2);
+        if (btn == 2) {
+            resetSelectedNote();
+            return;
+        }
+        for (auto& n : cachedData_.notes) {
+            if (n.id == selectedNoteId_) {
+                pushUndoSnapshot();
+                if (btn == 0) {
+                    const int sm = getScaleMode();
+                    n.targetMidi = (sm > 0)
+                                       ? VoxeraARADocumentController::snapMidiToScale(n.targetMidi, getKeyRoot(), sm)
+                                       : std::round(n.targetMidi);
+                } else {
+                    n.driftFlatten = (n.driftFlatten > 0.4f) ? 0.0f : 0.85f;
+                }
+                syncNoteInspectorControls();
+                applyNotesToControllerAndRender();
+                repaint();
+                return;
+            }
+        }
+    }
 
     // Minimap jump
     if (pos.y >= m.minimapY && pos.x < m.gridX + m.gridW && cachedData_.durationSec > 0.1) {
@@ -1448,13 +1507,13 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         }
     }
 
-    // 1. Matte Vovious charcoal base (#28282B)
-    g.fillAll(juce::Colour(0xff28282b));
+    // 1. Warm-matte Vovious charcoal base
+    g.fillAll(juce::Colour(0xff26242a));
 
-    // 2. Top toolbar (#343437)
-    g.setColour(juce::Colour(0xff343437));
+    // 2. Top toolbar (#312F36)
+    g.setColour(juce::Colour(0xff312f36));
     g.fillRect(0, 0, w, m.topBarH);
-    g.setColour(juce::Colour(0xff141416));
+    g.setColour(juce::Colour(0xff141318));
     g.fillRect(0, m.topBarH - 1, w, 1);
 
     // Brand mark + version
@@ -1480,51 +1539,82 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         statusText = "ARA 2 | WAIT AUDIO";
         statusCol = juce::Colour(0xfffbbf24);
     }
-    // Subtle vertical dividers separating toolbar logical groups
-    g.setColour(juce::Colour(0x45ffffff));
-    if (detectKeyBtn_.isVisible() && autoBtn_.isVisible()) {
-        const int d1 = (detectKeyBtn_.getRight() + autoBtn_.getX()) / 2;
-        g.fillRect(d1, 10, 1, m.topBarH - 20);
+    // Recessed Vovious segmented capsule tracks behind logical toolbar groups
+    auto drawCapsule = [&](juce::Component& first, juce::Component& last) {
+        if (!first.isVisible() || !last.isVisible()) return;
+        const float cx = static_cast<float>(first.getX()) - 3.0f;
+        const float cw = static_cast<float>(last.getRight() - first.getX()) + 6.0f;
+        const float cy = static_cast<float>(first.getY()) - 2.0f;
+        const float ch = static_cast<float>(first.getHeight()) + 4.0f;
+        g.setColour(juce::Colour(0xff1e1c21));
+        g.fillRoundedRectangle(cx, cy, cw, ch, 5.0f);
+        g.setColour(juce::Colour(0x14ffffff));
+        g.drawRoundedRectangle(cx, cy, cw, ch, 5.0f, 0.8f);
+    };
+    drawCapsule(keyBox_, detectKeyBtn_.isVisible() ? static_cast<juce::Component&>(detectKeyBtn_) : static_cast<juce::Component&>(scaleBox_));
+    if (autoBtn_.isVisible()) {
+        juce::Component* lastEdit = glueBtn_.isVisible() ? static_cast<juce::Component*>(&glueBtn_)
+                                  : (splitBtn_.isVisible() ? static_cast<juce::Component*>(&splitBtn_)
+                                  : (redoBtn_.isVisible() ? static_cast<juce::Component*>(&redoBtn_) : static_cast<juce::Component*>(&resetBtn_)));
+        drawCapsule(autoBtn_, *lastEdit);
     }
-    if (glueBtn_.isVisible() && blobsBtn_.isVisible()) {
-        const int d2 = (glueBtn_.getRight() + blobsBtn_.getX()) / 2;
-        g.fillRect(d2, 10, 1, m.topBarH - 20);
+    if (blobsBtn_.isVisible()) {
+        juce::Component* lastView = fitBtn_.isVisible() ? static_cast<juce::Component*>(&fitBtn_)
+                                  : (labelsBtn_.isVisible() ? static_cast<juce::Component*>(&labelsBtn_) : static_cast<juce::Component*>(&curveBtn_));
+        drawCapsule(blobsBtn_, *lastView);
     }
 
-    const int rightOfToolbar = (fitBtn_.isVisible() ? fitBtn_.getRight() : blobsBtn_.getRight()) + 10;
+    const int rightOfToolbar = (fitBtn_.isVisible() ? fitBtn_.getRight() : blobsBtn_.getRight()) + 12;
     const int statusW = (w - m.inspectorW - 12) - rightOfToolbar;
     if (statusW >= 88) {
         g.setColour(statusCol);
-        g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
         g.drawText(statusText, rightOfToolbar, 0, statusW, m.topBarH, juce::Justification::right);
     }
 
-    // 3. Top Timeline Ruler + Recessed Cycle Groove
-    g.setColour(juce::Colour(0xff2d2d30));
+    // 3. Top Timeline Ruler + Warm Recessed Cycle Groove with Active Clip Indicator
+    g.setColour(juce::Colour(0xff2c2a2f));
     g.fillRect(0, m.topBarH, w - m.inspectorW, m.rulerH);
     const float grooveY = static_cast<float>(m.gridY - 9);
-    g.setColour(juce::Colour(0xd918161a));
+    g.setColour(juce::Colour(0xd917151a));
     g.fillRoundedRectangle(static_cast<float>(m.gridX + 2), grooveY,
                            static_cast<float>(std::max(0, m.gridW - 4)), 6.0f, 3.0f);
+    if (cachedData_.durationSec > 0.05) {
+        const float cx1 = std::max(static_cast<float>(m.gridX + 2), timeToX(0.0, m));
+        const float cx2 = std::min(static_cast<float>(m.gridX + m.gridW - 2), timeToX(cachedData_.durationSec, m));
+        if (cx2 > cx1 + 4.0f) {
+            juce::ColourGradient loopGrad(juce::Colour(0x886366f1), cx1, grooveY,
+                                          juce::Colour(0x88c026d3), cx2, grooveY, false);
+            g.setGradientFill(loopGrad);
+            g.fillRoundedRectangle(cx1, grooveY + 1.0f, cx2 - cx1, 4.0f, 2.0f);
+        }
+    }
 
     const double secStep = (viewSpanSec_ <= 4.0) ? 0.5 : (viewSpanSec_ <= 10.0 ? 1.0 : 2.0);
-    const double firstTick = std::floor(viewStartSec_ / secStep) * secStep;
-    g.setFont(juce::FontOptions(10.0f));
-    for (double t = firstTick; t <= viewStartSec_ + viewSpanSec_ + secStep; t += secStep) {
+    const double subStep = secStep * 0.5;
+    const double firstSub = std::floor(viewStartSec_ / subStep) * subStep;
+    g.setFont(juce::FontOptions(9.8f));
+    for (double t = firstSub; t <= viewStartSec_ + viewSpanSec_ + subStep; t += subStep) {
         if (t < 0.0) continue;
         const float x = timeToX(t, m);
         if (x < static_cast<float>(m.gridX) || x > static_cast<float>(m.gridX + m.gridW)) continue;
+        const bool isMajor = std::abs(std::fmod(t + 1e-4, secStep)) < 0.01;
+        if (!isMajor) {
+            g.setColour(juce::Colour(0x0cffffff));
+            g.drawVerticalLine(static_cast<int>(x), static_cast<float>(m.gridY), static_cast<float>(m.gridY + m.gridH));
+            continue;
+        }
         const bool isWhole = std::abs(t - std::round(t)) < 0.01;
-        g.setColour(isWhole ? juce::Colour(0xfff1f5f9) : juce::Colour(0xff94a3b8));
+        g.setColour(isWhole ? juce::Colour(0xfff1f0f5) : juce::Colour(0xff9b98a6));
         g.drawText(juce::String(t, 1) + "s", static_cast<int>(x) + 3, m.topBarH, 42, 16, juce::Justification::centredLeft);
-        g.setColour(isWhole ? juce::Colour(0x55000000) : juce::Colour(0x18ffffff));
+        g.setColour(isWhole ? juce::Colour(0x52000000) : juce::Colour(0x16ffffff));
         g.drawVerticalLine(static_cast<int>(x), static_cast<float>(m.gridY), static_cast<float>(m.gridY + m.gridH));
     }
-    g.setColour(juce::Colour(0x80000000));
+    g.setColour(juce::Colour(0x8a000000));
     g.fillRect(0, m.gridY - 1, w - m.inspectorW, 1);
 
-    // 4. Scale-Aware Horizontal Rows & Authentic Matte-Dark Piano Key Rail
-    g.setColour(juce::Colour(0xff26262a));
+    // 4. Warm-Matte Scale-Aware Grid & Sculpted 3D Vovious Piano Key Rail
+    g.setColour(juce::Colour(0xff232126));
     g.fillRect(0, m.gridY, m.keyRailW, m.gridH);
 
     const int loMidi = static_cast<int>(std::floor(minMidi_));
@@ -1541,60 +1631,74 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         const float yCenter = midiToY(static_cast<float>(midi), m);
         const float yTop = yCenter - rowH * 0.5f;
 
-        // Grid row shading (highlights active scale diatonically when Major/Minor chosen!)
+        // Warm-matte Vovious charcoal row contrast
         juce::Colour rowCol;
         if (scaleMode > 0) {
-            if (isRoot)       rowCol = juce::Colour(0xff37313b);
-            else if (inScale) rowCol = juce::Colour(0xff313137);
-            else              rowCol = juce::Colour(0xff232327);
+            if (isRoot)       rowCol = juce::Colour(0xff3c3444);
+            else if (inScale) rowCol = juce::Colour(0xff333039);
+            else              rowCol = juce::Colour(0xff232127);
         } else {
-            rowCol = isBlack ? juce::Colour(0xff27272b) : juce::Colour(0xff303035);
+            rowCol = isBlack ? juce::Colour(0xff26242a) : juce::Colour(0xff312f36);
         }
         g.setColour(rowCol);
         g.fillRect(static_cast<float>(m.gridX), yTop, static_cast<float>(m.gridW), rowH);
         if (isHoverKey) {
-            g.setColour(juce::Colour(0x0affffff));
+            g.setColour(juce::Colour(0x0dffffff));
             g.fillRect(static_cast<float>(m.gridX), yTop, static_cast<float>(m.gridW), rowH);
         }
-        g.setColour(pc == 0 ? juce::Colour(0x78000000) : juce::Colour(0x45000000));
+        g.setColour(pc == 0 ? juce::Colour(0x88000000) : juce::Colour(0x40000000));
         g.drawHorizontalLine(static_cast<int>(yTop), static_cast<float>(m.gridX), static_cast<float>(m.gridX + m.gridW));
         if (pc == 0) {
-            g.setColour(juce::Colour(0x16ffffff));
+            g.setColour(juce::Colour(0x18ffffff));
             g.drawHorizontalLine(static_cast<int>(yTop) + 1, static_cast<float>(m.gridX), static_cast<float>(m.gridX + m.gridW));
         }
 
-        // Piano key rail strip (matte dark-silver natural keys, recessed obsidian black keys)
-        juce::Colour keyBg = isBlack ? juce::Colour(0xff1b1b1f) : juce::Colour(0xff383840);
-        if (isPlayKey)      keyBg = isPlaying_ ? juce::Colour(0xff059669) : juce::Colour(0xff6d28d9);
-        else if (isSelKey)  keyBg = juce::Colour(0xff7c3aed);
-        else if (isHoverKey) keyBg = isBlack ? juce::Colour(0xff28282f) : juce::Colour(0xff44444d);
-
-        const float kw = isBlack ? static_cast<float>(m.keyRailW - 18) : static_cast<float>(m.keyRailW - 1);
-        g.setColour(isBlack ? juce::Colour(0xff2e2e34) : keyBg);
-        g.fillRect(0.0f, yTop, static_cast<float>(m.keyRailW - 1), rowH);
-        if (isBlack) {
-            // Recessed black key cap on left half with subtle right-edge shadow
-            g.setColour(keyBg);
-            g.fillRoundedRectangle(0.0f, yTop + 0.5f, kw, std::max(2.0f, rowH - 1.0f), 2.0f);
-            g.setColour(juce::Colour(0x66000000));
+        // Authentic sculpted 3D matte piano key rail (soft gradient natural bed + beveled obsidian black caps)
+        const float kw = isBlack ? static_cast<float>(m.keyRailW - 19) : static_cast<float>(m.keyRailW - 1);
+        if (!isBlack) {
+            juce::Colour kTop = juce::Colour(0xff424049);
+            juce::Colour kBot = juce::Colour(0xff35333b);
+            if (isPlayKey)       { kTop = isPlaying_ ? juce::Colour(0xff10b981) : juce::Colour(0xff8b5cf6); kBot = kTop.darker(0.28f); }
+            else if (isSelKey)   { kTop = juce::Colour(0xff8b5cf6); kBot = juce::Colour(0xff6d28d9); }
+            else if (isHoverKey) { kTop = juce::Colour(0xff524f5b); kBot = juce::Colour(0xff403e47); }
+            juce::ColourGradient kg(kTop, 0.0f, yTop, kBot, 0.0f, yTop + rowH, false);
+            g.setGradientFill(kg);
+            g.fillRect(0.0f, yTop, static_cast<float>(m.keyRailW - 1), rowH);
+            g.setColour(juce::Colour(0x18ffffff));
+            g.drawHorizontalLine(static_cast<int>(yTop) + 1, 1.0f, static_cast<float>(m.keyRailW - 2));
+        } else {
+            g.setColour(juce::Colour(0xff312f37));
+            g.fillRect(0.0f, yTop, static_cast<float>(m.keyRailW - 1), rowH);
+            juce::Colour bkTop = juce::Colour(0xff232127);
+            juce::Colour bkBot = juce::Colour(0xff141317);
+            if (isPlayKey)       { bkTop = isPlaying_ ? juce::Colour(0xff059669) : juce::Colour(0xff7c3aed); bkBot = bkTop.darker(0.32f); }
+            else if (isSelKey)   { bkTop = juce::Colour(0xff7c3aed); bkBot = juce::Colour(0xff5b21b6); }
+            else if (isHoverKey) { bkTop = juce::Colour(0xff32303a); bkBot = juce::Colour(0xff212026); }
+            juce::ColourGradient bkg(bkTop, 0.0f, yTop, bkBot, kw, yTop + rowH, false);
+            g.setGradientFill(bkg);
+            g.fillRoundedRectangle(0.0f, yTop + 0.5f, kw, std::max(2.0f, rowH - 1.0f), 2.2f);
+            g.setColour(juce::Colour(0x18ffffff));
+            g.drawHorizontalLine(static_cast<int>(yTop) + 1, 1.0f, kw - 2.0f);
+            g.setColour(juce::Colour(0x88000000));
             g.drawVerticalLine(static_cast<int>(kw), yTop, yTop + rowH);
         }
+
         if (isRoot && scaleMode > 0) {
             g.setColour(juce::Colour(0xfffb923c));
             g.fillRect(0.0f, yTop + 1.0f, 3.0f, std::max(2.0f, rowH - 2.0f));
         } else if (inScale && scaleMode > 0 && !isBlack && !isSelKey && !isPlayKey) {
-            g.setColour(juce::Colour(0x55a78bfa));
+            g.setColour(juce::Colour(0x66a78bfa));
             g.fillRect(0.0f, yTop + 2.0f, 2.0f, std::max(2.0f, rowH - 4.0f));
         }
-        g.setColour(juce::Colour(0x55000000));
+        g.setColour(juce::Colour(0x58000000));
         g.drawHorizontalLine(static_cast<int>(yTop), 0.0f, static_cast<float>(m.keyRailW - 1));
 
         if (rowH >= 10.0f || pc == 0 || (isRoot && scaleMode > 0) || isSelKey || isPlayKey) {
             const bool activeRoot = (isRoot && scaleMode > 0);
             g.setColour((isSelKey || isPlayKey) ? juce::Colour(0xffffffff)
                         : (activeRoot ? juce::Colour(0xfffb923c)
-                                      : (pc == 0 ? juce::Colour(0xfff4f4f5)
-                                                 : (isBlack ? juce::Colour(0xff94a3b8) : juce::Colour(0xffd4d4d8)))));
+                                      : (pc == 0 ? juce::Colour(0xfffafaff)
+                                                 : (isBlack ? juce::Colour(0xff9c99a8) : juce::Colour(0xffdedce6)))));
             g.setFont(juce::FontOptions(rowH >= 14.0f ? 10.0f : 8.5f,
                                         (pc == 0 || activeRoot || isSelKey || isPlayKey) ? juce::Font::bold : juce::Font::plain));
             g.drawText(midiToNoteLabel(static_cast<float>(midi)),
@@ -1602,7 +1706,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                        juce::Justification::centredRight);
         }
     }
-    g.setColour(juce::Colour(0x75000000));
+    g.setColour(juce::Colour(0x90000000));
     g.fillRect(m.keyRailW - 1, m.topBarH, 1, m.gridH + m.rulerH);
 
     // Clip canvas drawing inside grid rect
@@ -1730,8 +1834,10 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                 const int samples = std::clamp(static_cast<int>(bw / 5.0f), 12, 48);
                 std::vector<juce::Point<float>> topPts;
                 std::vector<juce::Point<float>> botPts;
+                std::vector<juce::Point<float>> curvePts;
                 topPts.reserve(static_cast<size_t>(samples + 1));
                 botPts.reserve(static_cast<size_t>(samples + 1));
+                curvePts.reserve(static_cast<size_t>(samples + 1));
                 float minY = 1e9f, maxY = -1e9f;
 
                 const float noteKeepFactor = std::clamp(keepFactor * n.vibratoScale * (1.0f - n.driftFlatten * 0.85f), 0.0f, 1.5f);
@@ -1758,15 +1864,19 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                     }
 
                     const float yLocal = midiToY(displayMidi + dev, m);
+                    curvePts.push_back({ px, yLocal });
+                    // Smooth natural vocal attack/release envelope taper (signature Vovious organic shape)
+                    const float endTaper = std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+                    const float envShape = 0.72f + 0.28f * std::pow(endTaper, 0.35f);
                     const float centerDist = std::abs(u - 0.5f) * 2.0f;
                     const float flare = isShortTransient
-                                            ? (0.54f + 0.58f * std::pow(centerDist, 1.35f))
-                                            : (0.90f + 0.14f * amp);
-                    const float pad = std::max(4.2f, baseHalfH * flare);
-                    const float upperPeak = std::min(yc - pad, yLocal - std::max(3.2f, rowH * 0.16f));
-                    const float lowerPeak = std::max(yc + pad, yLocal + std::max(3.2f, rowH * 0.16f));
-                    const float ty = yc + (upperPeak - yc) * 0.92f;
-                    const float by = yc + (lowerPeak - yc) * 0.92f;
+                                            ? (0.56f + 0.50f * std::pow(centerDist, 1.3f))
+                                            : ((0.82f + 0.24f * amp) * envShape);
+                    const float pad = std::max(4.0f, baseHalfH * flare);
+                    const float upperPeak = std::min(yc - pad, yLocal - std::max(3.0f, rowH * 0.14f));
+                    const float lowerPeak = std::max(yc + pad, yLocal + std::max(3.0f, rowH * 0.14f));
+                    const float ty = yc + (upperPeak - yc) * 0.90f;
+                    const float by = yc + (lowerPeak - yc) * 0.90f;
                     topPts.push_back({ px, ty });
                     botPts.push_back({ px, by });
                     minY = std::min(minY, ty);
@@ -1780,51 +1890,74 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                 blob.closeSubPath();
 
                 if (!bypassOn && harm.doubler && harm.mix01 > 0.01f) {
-                    // Subtle stereo width double-halo when Doubler is enabled
                     juce::Path haloL = blob;
                     haloL.applyTransform(juce::AffineTransform::translation(-3.0f, 0.0f));
                     juce::Path haloR = blob;
                     haloR.applyTransform(juce::AffineTransform::translation(3.0f, 0.0f));
                     g.setColour(juce::Colour(0x28c084fc));
-                    g.strokePath(haloL, juce::PathStrokeType(1.4f));
-                    g.strokePath(haloR, juce::PathStrokeType(1.4f));
+                    g.strokePath(haloL, juce::PathStrokeType(1.3f));
+                    g.strokePath(haloR, juce::PathStrokeType(1.3f));
                 }
 
                 if (bypassOn) {
                     juce::ColourGradient grad(juce::Colour(0x8894a3b8), 0.0f, minY,
-                                              juce::Colour(0x7a52525b), 0.0f, maxY, false);
+                                              juce::Colour(0x7452525b), 0.0f, maxY, false);
                     g.setGradientFill(grad);
                 } else {
-                    const float boost = isHover ? 0.12f : 0.0f;
+                    const float boost = isHover ? 0.14f : (isSel ? 0.10f : 0.0f);
                     juce::ColourGradient grad(col.top.brighter(boost), 0.0f, minY,
                                               col.bottom.brighter(boost), 0.0f, maxY, false);
-                    grad.addColour(0.5, col.mid.brighter(boost));
+                    grad.addColour(0.45, col.mid.brighter(boost));
                     g.setGradientFill(grad);
                 }
                 g.fillPath(blob);
 
+                // Vovious iconic translucent inner ribbon between pitch center & actual vocal contour
+                if (!bypassOn && curvePts.size() >= 2) {
+                    juce::Path devFill;
+                    devFill.startNewSubPath(curvePts.front().x, yc);
+                    for (const auto& pt : curvePts) devFill.lineTo(pt);
+                    devFill.lineTo(curvePts.back().x, yc);
+                    devFill.closeSubPath();
+                    g.setColour(juce::Colour(0x24ffffff));
+                    g.fillPath(devFill);
+                }
+
+                // Soft glossy upper inner sheen along blob top ridge
+                if (!bypassOn && topPts.size() >= 3) {
+                    juce::Path sheen;
+                    sheen.startNewSubPath(topPts[1].x, topPts[1].y + 1.2f);
+                    for (size_t i = 2; i + 1 < topPts.size(); ++i)
+                        sheen.lineTo(topPts[i].x, topPts[i].y + 1.2f);
+                    g.setColour(juce::Colour(0x36ffffff));
+                    g.strokePath(sheen, juce::PathStrokeType(1.1f));
+                }
+
                 if (isSel) {
-                    g.setColour(juce::Colour(0x66ffffff));
-                    g.strokePath(blob, juce::PathStrokeType(3.4f));
+                    g.setColour(juce::Colour(0x50e9d5ff));
+                    g.strokePath(blob, juce::PathStrokeType(3.6f));
                     g.setColour(juce::Colour(0xffffffff));
-                    g.strokePath(blob, juce::PathStrokeType(1.6f));
+                    g.strokePath(blob, juce::PathStrokeType(1.5f));
+                    // Left & right crisp edge trim handles
+                    g.fillRoundedRectangle(x1 - 1.0f, yc - 5.0f, 2.2f, 10.0f, 1.0f);
+                    g.fillRoundedRectangle(x1 + bw - 1.2f, yc - 5.0f, 2.2f, 10.0f, 1.0f);
                 } else if (isHover) {
                     g.setColour(juce::Colour(0xaaffffff));
-                    g.strokePath(blob, juce::PathStrokeType(1.3f));
+                    g.strokePath(blob, juce::PathStrokeType(1.25f));
                 } else {
-                    g.setColour(bypassOn ? juce::Colour(0x55cbd5e1) : juce::Colour(0x45000000));
-                    g.strokePath(blob, juce::PathStrokeType(0.9f));
+                    g.setColour(bypassOn ? juce::Colour(0x50cbd5e1) : juce::Colour(0x45000000));
+                    g.strokePath(blob, juce::PathStrokeType(0.85f));
                 }
 
                 // Subtle dark vertical divider where adjacent blobs touch
                 if (std::abs(x1 - prevRightEdge) < 4.0f) {
-                    g.setColour(juce::Colour(0x60000000));
+                    g.setColour(juce::Colour(0x66000000));
                     g.drawVerticalLine(static_cast<int>(x1), minY + 1.0f, maxY - 1.0f);
                 }
                 prevRightEdge = x2;
 
                 // Crisp dark horizontal pitch-center line
-                g.setColour(juce::Colour(0x55000000));
+                g.setColour(juce::Colour(0x58000000));
                 g.drawHorizontalLine(static_cast<int>(yc), x1, x1 + bw);
 
                 // Amber micro-diamond badge if note has custom local overrides (Drift/Vib/Formant/Gain)
@@ -1853,7 +1986,7 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                     const bool outOfScale = (scaleMode > 0 && !bypassOn &&
                                              !VoxeraARADocumentController::isMidiInScale(
                                                  static_cast<int>(std::round(displayMidi)), keyRoot, scaleMode));
-                    g.setColour(outOfScale ? juce::Colour(0xfffbbf24) : juce::Colour(0xebffffff));
+                    g.setColour(outOfScale ? juce::Colour(0xfffbbf24) : juce::Colour(0xf2ffffff));
                     g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
                     g.drawText(midiToLabelWithCents(displayMidi),
                                static_cast<int>(x1) + 2, labelY,
@@ -1903,6 +2036,56 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
                        : "Che do VST3 Insert (dung Audio -> Extensions -> LuaTuning cho ARA 2)",
                    m.gridX + 20, m.gridY + m.gridH / 2 - 18, m.gridW - 40, 36,
                    juce::Justification::centred);
+    }
+
+    // 7b. Vovious Floating Quick-Action HUD under/above Selected Note (Snap | Flat | Rst)
+    noteHudNoteId_ = -1;
+    noteHudRect_ = {};
+    if (selectedNoteId_ >= 0 && !bypassOn && !cachedData_.notes.empty() && draggingNoteId_ < 0) {
+        for (const auto& n : cachedData_.notes) {
+            if (n.id == selectedNoteId_ && !n.isUnvoiced) {
+                const float x1 = timeToX(n.startSec, m);
+                const float x2 = timeToX(n.endSec, m);
+                const float bw = std::max(8.0f, x2 - x1);
+                if (x2 >= static_cast<float>(m.gridX) && x1 <= static_cast<float>(m.gridX + m.gridW)) {
+                    const float yc = midiToY(n.targetMidi, m);
+                    const float hudW = 108.0f;
+                    const float hudH = 20.0f;
+                    float hx = std::clamp(x1 + bw * 0.5f - hudW * 0.5f,
+                                          static_cast<float>(m.gridX + 6),
+                                          static_cast<float>(m.gridX + m.gridW) - hudW - 6.0f);
+                    float hy = yc + std::max(16.0f, rowH * 0.78f);
+                    if (hy + hudH > static_cast<float>(m.gridY + m.gridH - 4))
+                        hy = std::max(static_cast<float>(m.gridY + 4), yc - std::max(34.0f, rowH * 0.78f + hudH));
+                    noteHudRect_ = juce::Rectangle<float>(hx, hy, hudW, hudH);
+                    noteHudNoteId_ = n.id;
+
+                    g.setColour(juce::Colour(0xec1d1b22));
+                    g.fillRoundedRectangle(noteHudRect_, 5.0f);
+                    g.setColour(juce::Colour(0x66c4b5fd));
+                    g.drawRoundedRectangle(noteHudRect_, 5.0f, 1.0f);
+
+                    static const char* kHud[3] = { "Snap", "Flat", "Rst" };
+                    const float segW = hudW / 3.0f;
+                    for (int b = 0; b < 3; ++b) {
+                        const juce::Rectangle<float> sr(hx + segW * static_cast<float>(b), hy, segW, hudH);
+                        const bool isAct = (b == 1 && n.driftFlatten > 0.4f);
+                        if (hoveredHudBtn_ == b || isAct) {
+                            g.setColour(isAct ? juce::Colour(0x997c3aed) : juce::Colour(0x44ffffff));
+                            g.fillRoundedRectangle(sr.reduced(1.5f), 3.5f);
+                        }
+                        if (b > 0) {
+                            g.setColour(juce::Colour(0x28ffffff));
+                            g.fillRect(sr.getX(), hy + 4.0f, 1.0f, hudH - 8.0f);
+                        }
+                        g.setColour((hoveredHudBtn_ == b || isAct) ? juce::Colour(0xffffffff) : juce::Colour(0xffd4d4dc));
+                        g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+                        g.drawText(kHud[b], sr.toNearestInt(), juce::Justification::centred);
+                    }
+                }
+                break;
+            }
+        }
     }
 
     g.restoreState();
@@ -1963,11 +2146,24 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
         }
 
         const float vx = static_cast<float>(viewStartSec_ / cachedData_.durationSec) * mmW;
-        const float vw = std::clamp(static_cast<float>(viewSpanSec_ / cachedData_.durationSec) * mmW, 18.0f, mmW);
-        g.setColour(juce::Colour(0x0dffffff));
+        const float vw = std::clamp(static_cast<float>(viewSpanSec_ / cachedData_.durationSec) * mmW, 20.0f, mmW);
+        // Subtle dim overlay OUTSIDE visible viewport lens (pro DAW overview navigator)
+        if (vx > 0.5f) {
+            g.setColour(juce::Colour(0x5c110f14));
+            g.fillRect(0.0f, static_cast<float>(m.minimapY + 1), vx, static_cast<float>(m.minimapH - 2));
+        }
+        if (vx + vw < mmW - 0.5f) {
+            g.setColour(juce::Colour(0x5c110f14));
+            g.fillRect(vx + vw, static_cast<float>(m.minimapY + 1), mmW - (vx + vw), static_cast<float>(m.minimapH - 2));
+        }
+        g.setColour(juce::Colour(0x10ffffff));
         g.fillRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f);
-        g.setColour(juce::Colour(0xf0e8e6ec));
-        g.drawRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f, 1.8f);
+        g.setColour(juce::Colour(0xf2f0eff5));
+        g.drawRoundedRectangle(vx + 1.0f, static_cast<float>(m.minimapY + 2), vw - 2.0f, static_cast<float>(m.minimapH - 4), 4.0f, 1.6f);
+        // Crisp vertical edge grip thumb bars
+        g.setColour(juce::Colour(0xdcf0eff5));
+        g.fillRoundedRectangle(vx + 0.5f, static_cast<float>(m.minimapY + m.minimapH / 2 - 8), 3.0f, 16.0f, 1.5f);
+        g.fillRoundedRectangle(vx + vw - 3.5f, static_cast<float>(m.minimapY + m.minimapH / 2 - 8), 3.0f, 16.0f, 1.5f);
 
         if (playheadSec_ > 0.0 || isPlaying_) {
             const float pmx = std::clamp(static_cast<float>(playheadSec_ / cachedData_.durationSec) * mmW, 0.0f, mmW);
@@ -1992,9 +2188,9 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
 
     // 9. Right Structured Inspector Panel
     const int ix = w - m.inspectorW;
-    g.setColour(juce::Colour(0xff2d2d30));
+    g.setColour(juce::Colour(0xff2b2930));
     g.fillRect(ix, m.topBarH, m.inspectorW, h - m.topBarH);
-    g.setColour(juce::Colour(0xff121214));
+    g.setColour(juce::Colour(0xff131217));
     g.fillRect(ix, m.topBarH, 1, h - m.topBarH);
 
     const int compact = (h < 395) ? 1 : 0;
@@ -2056,19 +2252,30 @@ void VoxeraAudioProcessorEditor::paint(juce::Graphics& g) {
     if (inspectorTab_ == 0) {
         const int tuneBodyH = std::max(180, footerY - rowsTop - 28);
         const float rowStep = std::clamp(static_cast<float>(tuneBodyH) / 6.0f, 27.0f, 38.0f);
+        // Hairline recessed Vovious cards around Pitch/Formant and Correction/Timing sections
+        g.setColour(juce::Colour(0xff26242a));
+        g.fillRoundedRectangle(static_cast<float>(ix + 9), static_cast<float>(rowsTop - 2),
+                               static_cast<float>(m.inspectorW - 18), rowStep * 2.0f - 2.0f, 5.0f);
+        g.setColour(juce::Colour(0xff383640));
+        g.drawRoundedRectangle(static_cast<float>(ix + 9), static_cast<float>(rowsTop - 2),
+                               static_cast<float>(m.inspectorW - 18), rowStep * 2.0f - 2.0f, 5.0f, 0.9f);
+        const float card2Y = static_cast<float>(rowsTop) + rowStep * 2.0f - 1.0f;
+        const float card2H = std::max(100.0f, rowStep * 4.0f + 1.0f);
+        g.setColour(juce::Colour(0xff26242a));
+        g.fillRoundedRectangle(static_cast<float>(ix + 9), card2Y,
+                               static_cast<float>(m.inspectorW - 18), card2H, 5.0f);
+        g.setColour(juce::Colour(0xff383640));
+        g.drawRoundedRectangle(static_cast<float>(ix + 9), card2Y,
+                               static_cast<float>(m.inspectorW - 18), card2H, 5.0f, 0.9f);
+
         static const char* kLabels[6] = {
             "Pitch Shift", "Formant Shift", "Correction", "Drift Smooth", "Transition", "Vibrato Keep"
         };
-        g.setColour(juce::Colour(0xffcbd5e1));
-        g.setFont(juce::FontOptions(10.0f));
+        g.setColour(juce::Colour(0xffd4d4dc));
+        g.setFont(juce::FontOptions(9.8f));
         for (int i = 0; i < 6; ++i) {
-            const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep);
-            if (i == 2) {
-                g.setColour(juce::Colour(0xff1c1c1f));
-                g.fillRect(ix + 12, ly - 3, m.inspectorW - 24, 1);
-                g.setColour(juce::Colour(0xffcbd5e1));
-            }
-            g.drawText(kLabels[i], ix + 14, ly, m.inspectorW - 28, 13, juce::Justification::left);
+            const int ly = static_cast<int>(static_cast<float>(rowsTop) + static_cast<float>(i) * rowStep) + 1;
+            g.drawText(kLabels[i], ix + 15, ly, m.inspectorW - 30, 12, juce::Justification::left);
         }
     } else if (inspectorTab_ == 1) {
         const int hSlidersTop = rowsTop + 58;

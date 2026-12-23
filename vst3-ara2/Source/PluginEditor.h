@@ -174,6 +174,9 @@ private:
     float dragStartY_ = 0.0f;
     float dragStartTargetMidi_ = 60.0f;
     bool draggingMinimap_ = false;
+    mutable juce::Rectangle<float> noteHudRect_;
+    mutable int noteHudNoteId_ = -1;
+    mutable int hoveredHudBtn_ = -1; // 0=Snap, 1=Flat, 2=Rst
 
     // Top toolbar controls
     juce::ComboBox keyBox_;
